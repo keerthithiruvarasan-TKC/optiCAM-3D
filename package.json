@@ -1,0 +1,33 @@
+{
+  "name": "opticam-3d",
+  "version": "1.0.0",
+  "private": true,
+  "description": "OptiCAM 3D — Next-Gen 3D CAM & Least-Cost Machining Solution for 17-4 PH H900 (Vercel Serverless)",
+  "scripts": {
+    "dev": "next dev",
+    "build": "node scripts/copy-wasm.mjs && next build",
+    "start": "next start",
+    "lint": "next lint",
+    "test": "tsx --test tests/camEngine.test.ts",
+    "postinstall": "node scripts/copy-wasm.mjs"
+  },
+  "dependencies": {
+    "lucide-react": "^0.487.0",
+    "next": "^15.3.2",
+    "occt-import-js": "^0.0.22",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "three": "^0.175.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@types/three": "^0.175.0",
+    "autoprefixer": "^10.4.21",
+    "postcss": "^8.5.3",
+    "tailwindcss": "^3.4.17",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}

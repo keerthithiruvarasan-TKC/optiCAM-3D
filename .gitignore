@@ -1,0 +1,25 @@
+# Dependencies
+/node_modules
+/.pnp
+.pnp.js
+
+# Next.js / Vercel
+/.next/
+/out/
+/.vercel
+next-env.d.ts
+*.tsbuildinfo
+
+# Generated WASM assets (populated automatically via postinstall / build)
+/public/wasm/
+
+# Environment & Logs
+.env
+.env*.local
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# OS
+.DS_Store
+Thumbs.db
