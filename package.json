@@ -12,6 +12,7 @@
     "postinstall": "node scripts/copy-wasm.mjs"
   },
   "dependencies": {
+    "@google/genai": "^3.6.1",
     "lucide-react": "^0.487.0",
     "next": "^15.3.2",
     "occt-import-js": "^0.0.22",

@@ -25,10 +25,13 @@ function makeTool(
     endmill: 4,
     bullnose: 4,
     ballnose: 2,
+    face_mill: 5,
     drill: 2,
     chamfer: 4,
     threadmill: 3,
+    tap: 3,
     reamer: 6,
+    boring_bar: 1,
     backchamfer: 4,
     formtool: 2,
   };
@@ -1171,6 +1174,17 @@ export const INDOMIM_AREAS: MachiningArea[] = [
   },
 ];
 
+export const UNIVERSAL_STARTER_TOOLS: ToolDefinition[] = [
+  INDOMIM_TOOLS[0], // Ø25R0.8 High-Feed Cutter
+  INDOMIM_TOOLS[8], // Ø10R0.5 Bullnose
+  INDOMIM_TOOLS[16], // Ø6 Square Endmill
+  INDOMIM_TOOLS[10], // Ø5R0.5 Bullnose
+  INDOMIM_TOOLS[4], // Ø6.5 Carbide Drill
+  INDOMIM_TOOLS[19], // Ø6x90 Chamfer
+  INDOMIM_TOOLS[22], // 1/4-28 / M6 Threadmill
+  INDOMIM_TOOLS[23], // Ø6 Reamer
+];
+
 export function createInitialIndomimProject(): ProjectState {
   const defaultMachine = MACHINE_PRESETS[0];
   return {
@@ -1178,17 +1192,77 @@ export function createInitialIndomimProject(): ProjectState {
     partNumber: 'INTMZZ0184',
     partName: 'REPROCESSING COVER, CATHETER, IF1000',
     customerDrawingRef: '343870-08-001 Rev D (OP30 / OP40 / OP50)',
+    componentInfo: {
+      fileName: 'INTMZZ0184_STAGE_MODEL.step',
+      format: 'preset',
+      partBounds: { lengthX: 152.79, widthY: 67.76, heightZ: 9.51 },
+    },
     stock: {
+      form: 'rectangular_block',
+      inputCondition: 'aged_hardened',
       lengthX: 157.0,
       widthY: 80.0,
       thicknessZ: 15.0,
     },
+    clampingZones: [
+      {
+        id: 'clamp-vise-front',
+        name: 'Hydraulic Vise Jaw -Y (3.5mm Grip)',
+        opSeq: 'OP30',
+        clampType: 'hydraulic_vise',
+        x: 0,
+        y: -46,
+        zTop: -11.5,
+        zBottom: -26,
+        width: 150,
+        length: 14,
+        clampingForceKn: 28,
+        rigidity: 'high',
+        keepOutMarginMm: 1.5,
+        enabled: true,
+      },
+      {
+        id: 'clamp-vise-back',
+        name: 'Hydraulic Vise Jaw +Y (3.5mm Grip)',
+        opSeq: 'OP30',
+        clampType: 'hydraulic_vise',
+        x: 0,
+        y: 46,
+        zTop: -11.5,
+        zBottom: -26,
+        width: 150,
+        length: 14,
+        clampingForceKn: 28,
+        rigidity: 'high',
+        keepOutMarginMm: 1.5,
+        enabled: true,
+      },
+      {
+        id: 'clamp-zeropoint-op50',
+        name: '4x Zero-Point Fixture Studs (Under-Face)',
+        opSeq: 'OP50',
+        clampType: 'zero_point_pallet',
+        x: 0,
+        y: 0,
+        zTop: -9.8,
+        zBottom: -24,
+        width: 110,
+        length: 52,
+        clampingForceKn: 35,
+        rigidity: 'high',
+        keepOutMarginMm: 0.5,
+        enabled: true,
+      },
+    ],
     materialId: '17-4ph-h900',
     machine: defaultMachine,
     economics: {
       currency: 'INR',
       inrPerUsd: 84.5,
       machineRateINRPerHr: defaultMachine.hourlyRateINR,
+      machineRateMode: 'manual',
+      toolCostMode: 'manual',
+      controllerId: 'siemens_840d',
       electricityINRPerKwh: 9.5,
       annualVolume: 12000,
       safetyMarginPct: 82,
@@ -1202,19 +1276,32 @@ export function createInitialIndomimProject(): ProjectState {
 export function getCycleDisplayName(cycle: string): string {
   const map: Record<string, string> = {
     high_feed: 'High-Feed Milling (HFM)',
+    face_mill_zig: 'Roll-In Face Milling (Canned)',
     trochoidal_hem: 'Trochoidal HEM (New-Age)',
     adaptive_clearing: 'Adaptive Clearing (New-Age)',
-    conventional_pocket: 'Conventional Pocket',
+    plunge_roughing: 'Z-Axis Plunge Roughing',
+    circular_bore_mill: 'Circular / Helical Bore Mill',
+    conventional_pocket: 'Controller Canned Pocket',
     contour_finish: 'Contour Finish',
     spiral_finish: 'Spiral High-Speed Finish',
     rest_machining: 'Corner Rest Machining',
-    peck_drill: 'Parabolic Peck Drill',
+    chipbreak_drill: 'High-Speed Chip-Break Drill (G73)',
+    peck_drill: 'Deep Parabolic Peck Drill (G83)',
+    rigid_tap: 'Synchronized Rigid Tapping (G84)',
     helical_threadmill: 'Helical Thread Milling',
-    ream: 'Precision Reaming',
+    ream: 'Precision Reaming (G85)',
     chamfer_2d: '2D Edge Chamfering',
     back_chamfer: 'Underside Back-Chamfer',
   };
   return map[cycle] ?? cycle;
 }
 
-export const ALL_OP_SEQS: (OperationSeq | 'ALL')[] = ['OP30', 'OP40', 'OP50', 'ALL'];
+export const ALL_OP_SEQS: (OperationSeq | 'ALL')[] = [
+  'OP10',
+  'OP20',
+  'OP30',
+  'OP40',
+  'OP50',
+  'OP60',
+  'ALL',
+];

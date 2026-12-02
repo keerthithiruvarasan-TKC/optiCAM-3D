@@ -1,4 +1,9 @@
-import { MachiningArea, ToolDefinition, ToolpathSegment } from './types';
+import {
+  MachiningArea,
+  StockDimensions,
+  ToolDefinition,
+  ToolpathSegment,
+} from './types';
 
 export interface GeneratedToolpathStats {
   segments: ToolpathSegment[];
@@ -26,9 +31,7 @@ function polylineLength(pts: [number, number, number][]): number {
 function getHolePositions(area: MachiningArea): [number, number][] {
   const count = Math.max(1, area.holeCount ?? 1);
   const pts: [number, number][] = [];
-  if (count === 1) {
-    return [[area.x, area.y]];
-  }
+  if (count === 1) return [[area.x, area.y]];
   if (count === 2) {
     const dx = Math.max(8, area.width * 0.45);
     return [
@@ -114,7 +117,6 @@ function buildPerimeterPoints(
     return pts;
   }
 
-  // Rounded rectangle / slot
   const r = Math.min(halfW - 0.1, halfL - 0.1, Math.max(0.5, area.cornerRadiusMm));
   const corners = [
     { cx: area.x + halfW - r, cy: area.y + halfL - r, a0: 0, a1: Math.PI / 2 },
@@ -135,16 +137,27 @@ function buildPerimeterPoints(
 
 /**
  * Generates real 3D toolpath segments and accurate geometric path lengths
- * for all traditional and new-age milling cycles.
+ * for all 17 traditional, controller-native, and new-age milling cycles.
  */
 export function generateToolpath(
   area: MachiningArea,
   tool: ToolDefinition,
   feedMmMin: number,
-  rapidFeedMmMin: number
+  rapidFeedMmMin: number,
+  stock?: StockDimensions
 ): GeneratedToolpathStats {
   const segments: ToolpathSegment[] = [];
-  const totalDepth = Math.max(0.15, area.zTop - area.zBottom);
+  let totalDepth = Math.max(0.15, area.zTop - area.zBottom);
+
+  // Near-net MIM / Casting blank skin allowance reduces bulk facing/pocket depth to skin stock if thinner
+  if (
+    stock?.form === 'near_net_mim_casting' &&
+    stock.skinAllowanceMm &&
+    (area.featureType === 'face' || area.featureType === 'contour')
+  ) {
+    totalDepth = Math.min(totalDepth, Math.max(0.25, stock.skinAllowanceMm));
+  }
+
   const ap = Math.max(0.1, Math.min(totalDepth, area.params.ap || 1.0));
   const ae = Math.max(0.15, Math.min(tool.diameterMm, area.params.ae || tool.diameterMm * 0.25));
   const zSafe = Math.max(5, area.zTop + 5);
@@ -158,17 +171,20 @@ export function generateToolpath(
     axialLevels.push(Number(Math.max(area.zBottom, area.zTop - i * (totalDepth / zPasses)).toFixed(3)));
   }
 
-  let effectiveEngagementDeg = 2 * Math.acos(Math.max(-1, Math.min(1, 1 - (2 * ae) / dc))) * (180 / Math.PI);
+  let effectiveEngagementDeg =
+    2 * Math.acos(Math.max(-1, Math.min(1, 1 - (2 * ae) / dc))) * (180 / Math.PI);
   if (!Number.isFinite(effectiveEngagementDeg) || effectiveEngagementDeg <= 0) {
     effectiveEngagementDeg = 35;
   }
 
   let removedVolumeMm3 = 0;
 
-  // 1. HOLE-MAKING CYCLES (DRILL / REAM / THREADMILL)
+  // 1. HOLE-MAKING CYCLES (PECK DRILL / CHIPBREAK DRILL / REAM / RIGID TAP / THREADMILL)
   if (
     area.cycle === 'peck_drill' ||
+    area.cycle === 'chipbreak_drill' ||
     area.cycle === 'ream' ||
+    area.cycle === 'rigid_tap' ||
     area.cycle === 'helical_threadmill'
   ) {
     const holes = getHolePositions(area);
@@ -176,14 +192,13 @@ export function generateToolpath(
     removedVolumeMm3 =
       holes.length * Math.PI * Math.pow(holeDia / 2, 2) * totalDepth;
     if (area.cycle === 'ream') {
-      // Reaming removes ~0.2 mm radial stock allowance
       removedVolumeMm3 =
         holes.length *
         Math.PI *
         (Math.pow(holeDia / 2, 2) - Math.pow(Math.max(0.2, holeDia / 2 - 0.15), 2)) *
         totalDepth;
-    } else if (area.cycle === 'helical_threadmill') {
-      removedVolumeMm3 *= 0.28; // thread flanks only
+    } else if (area.cycle === 'helical_threadmill' || area.cycle === 'rigid_tap') {
+      removedVolumeMm3 *= 0.28;
     }
 
     let prevPos: [number, number, number] = [0, 0, zSafe + 15];
@@ -230,8 +245,11 @@ export function generateToolpath(
         });
         prevPos = [hx, hy, zSafe];
         effectiveEngagementDeg = 48;
-      } else if (area.cycle === 'peck_drill') {
-        const peckDepth = Math.max(1.2, dc * 1.1);
+      } else if (area.cycle === 'peck_drill' || area.cycle === 'chipbreak_drill') {
+        const peckDepth =
+          area.cycle === 'chipbreak_drill'
+            ? Math.max(1.8, dc * 1.6)
+            : Math.max(1.2, dc * 1.1);
         const pecks = Math.max(1, Math.ceil(totalDepth / peckDepth));
         let curZ = area.zTop;
         for (let p = 1; p <= pecks; p++) {
@@ -239,21 +257,24 @@ export function generateToolpath(
           segments.push({
             type: 'cut',
             points: [
-              [hx, hy, curZ + 0.5],
+              [hx, hy, curZ + 0.4],
               [hx, hy, nextZ],
             ],
             feedMmMin,
             engagementAngleDeg: 180,
           });
           if (p < pecks) {
+            // Chip-break (G73) retracts only 0.5mm vs full retract (G83) to zTop+1.0!
+            const retractZ =
+              area.cycle === 'chipbreak_drill' ? nextZ + 0.5 : area.zTop + 1.0;
             segments.push({
               type: 'link',
               points: [
                 [hx, hy, nextZ],
-                [hx, hy, area.zTop + 1.0],
-                [hx, hy, nextZ + 0.4],
+                [hx, hy, retractZ],
+                [hx, hy, nextZ + 0.3],
               ],
-              feedMmMin: rapidFeedMmMin * 0.7,
+              feedMmMin: rapidFeedMmMin * 0.75,
             });
           }
           curZ = nextZ;
@@ -269,7 +290,7 @@ export function generateToolpath(
         prevPos = [hx, hy, zSafe];
         effectiveEngagementDeg = 180;
       } else {
-        // Reaming
+        // Reaming or Rigid Tapping (synchronized feed in & feed out)
         segments.push({
           type: 'cut',
           points: [
@@ -285,7 +306,7 @@ export function generateToolpath(
             [hx, hy, area.zBottom],
             [hx, hy, area.zTop + 0.5],
           ],
-          feedMmMin: feedMmMin * 1.4,
+          feedMmMin: area.cycle === 'rigid_tap' ? feedMmMin : feedMmMin * 1.4,
           engagementAngleDeg: 30,
         });
         segments.push({
@@ -297,11 +318,113 @@ export function generateToolpath(
           feedMmMin: rapidFeedMmMin,
         });
         prevPos = [hx, hy, zSafe];
-        effectiveEngagementDeg = 45;
+        effectiveEngagementDeg = 60;
       }
     }
   }
-  // 2. CONTOUR / FINISH / REST / CHAMFER CYCLES
+  // 2. Z-AXIS PLUNGE ROUGHING (AXIAL STIFFNESS CYCLE FOR DEEP CAVITIES / WEAK CLAMPS)
+  else if (area.cycle === 'plunge_roughing') {
+    const islandFactor = 1 - Math.min(0.8, Math.max(0, area.islandAreaRatio ?? 0));
+    removedVolumeMm3 = area.width * area.length * totalDepth * islandFactor;
+
+    const stepX = Math.max(0.8, ae);
+    const stepY = Math.max(0.8, dc * 0.55);
+    const nx = Math.max(2, Math.min(18, Math.ceil((area.width - dc * 0.6) / stepX)));
+    const ny = Math.max(1, Math.min(10, Math.ceil((area.length - dc * 0.6) / stepY)));
+    let prev: [number, number, number] = [area.x, area.y, zSafe + 10];
+
+    for (let iy = 0; iy < ny; iy++) {
+      const py =
+        ny > 1
+          ? area.y - (area.length - dc) / 2 + (iy / (ny - 1)) * Math.max(0, area.length - dc)
+          : area.y;
+      for (let ix = 0; ix < nx; ix++) {
+        const px =
+          nx > 1
+            ? area.x - (area.width - dc) / 2 + (ix / (nx - 1)) * Math.max(0, area.width - dc)
+            : area.x;
+        segments.push({
+          type: 'link',
+          points: [prev, [px, py, area.zTop + 1.0]],
+          feedMmMin: linkFeed,
+        });
+        segments.push({
+          type: 'cut',
+          points: [
+            [px, py, area.zTop + 1.0],
+            [px, py, area.zBottom],
+          ],
+          feedMmMin,
+          engagementAngleDeg: 75,
+        });
+        prev = [px, py, area.zTop + 1.5];
+        segments.push({
+          type: 'rapid',
+          points: [[px, py, area.zBottom], prev],
+          feedMmMin: rapidFeedMmMin,
+        });
+      }
+    }
+    effectiveEngagementDeg = 75;
+  }
+  // 3. CIRCULAR / HELICAL BORE MILLING (G13 / POCKET4 / CYCL DEF 252)
+  else if (area.cycle === 'circular_bore_mill') {
+    const boreR = Math.max(dc * 0.6, area.width / 2);
+    const innerHoleR = stock?.form === 'hollow_tube' ? (stock.innerDiameterMm ?? 0) / 2 : 0;
+    removedVolumeMm3 =
+      Math.PI * (Math.pow(boreR, 2) - Math.pow(Math.min(boreR * 0.8, innerHoleR), 2)) * totalDepth;
+
+    const orbitR = Math.max(0.5, boreR - dc / 2);
+    const turns = Math.max(2, Math.ceil(totalDepth / Math.max(0.4, ap)));
+    const totalPts = turns * 18;
+    const helix: [number, number, number][] = [];
+    for (let s = 0; s <= totalPts; s++) {
+      const th = (s / 18) * Math.PI * 2;
+      const z = area.zTop - (s / totalPts) * totalDepth;
+      helix.push([
+        Number((area.x + orbitR * Math.cos(th)).toFixed(3)),
+        Number((area.y + orbitR * Math.sin(th)).toFixed(3)),
+        Number(z.toFixed(3)),
+      ]);
+    }
+    segments.push({
+      type: 'rapid',
+      points: [
+        [area.x, area.y, zSafe + 10],
+        [helix[0][0], helix[0][1], area.zTop + 1.5],
+      ],
+      feedMmMin: rapidFeedMmMin,
+    });
+    segments.push({
+      type: 'ramp',
+      points: [[helix[0][0], helix[0][1], area.zTop + 1.5], helix[0]],
+      feedMmMin: rampFeed,
+    });
+    segments.push({
+      type: 'cut',
+      points: helix,
+      feedMmMin,
+      engagementAngleDeg: Math.min(95, effectiveEngagementDeg),
+    });
+    // Bottom flat cleanup circle
+    const floorLoop = buildPerimeterPoints(
+      { ...area, shape: 'circle', width: boreR * 2, length: boreR * 2 },
+      area.zBottom,
+      -dc / 2
+    );
+    segments.push({
+      type: 'cut',
+      points: floorLoop,
+      feedMmMin,
+      engagementAngleDeg: 45,
+    });
+    segments.push({
+      type: 'rapid',
+      points: [floorLoop[floorLoop.length - 1], [area.x, area.y, zSafe]],
+      feedMmMin: rapidFeedMmMin,
+    });
+  }
+  // 4. CONTOUR / FINISH / REST / CHAMFER CYCLES
   else if (
     area.cycle === 'contour_finish' ||
     area.cycle === 'spiral_finish' ||
@@ -316,11 +439,9 @@ export function generateToolpath(
           ? Math.max(1.5, ((area.params.previousToolDiaMm ?? dc * 2) - dc) * 0.4)
           : Math.max(0.25, ae);
 
-    const perimApprox =
-      area.perimeterMm ?? 2 * (area.width + area.length);
+    const perimApprox = area.perimeterMm ?? 2 * (area.width + area.length);
     removedVolumeMm3 = perimApprox * radialAllowance * totalDepth;
     if (area.cycle === 'rest_machining') {
-      // Corner rest cleanup only removes ~35% of full perimeter
       removedVolumeMm3 *= 0.35;
     }
 
@@ -334,7 +455,6 @@ export function generateToolpath(
     let lastPos: [number, number, number] = [area.x, area.y, zSafe + 15];
 
     if (area.cycle === 'rest_machining') {
-      // Four targeted corner trochoidal rest arcs
       const hx = Math.max(2, area.width / 2 - dc * 0.55);
       const hy = Math.max(2, area.length / 2 - dc * 0.55);
       const corners: [number, number][] = [
@@ -362,10 +482,7 @@ export function generateToolpath(
           });
           segments.push({
             type: 'ramp',
-            points: [
-              [arcPts[0][0], arcPts[0][1], zSafe],
-              arcPts[0],
-            ],
+            points: [[arcPts[0][0], arcPts[0][1], zSafe], arcPts[0]],
             feedMmMin: rampFeed,
           });
           segments.push({
@@ -400,11 +517,7 @@ export function generateToolpath(
           });
           segments.push({
             type: 'ramp',
-            points: [
-              [leadInPt[0], leadInPt[1], area.zTop + 1.5],
-              leadInPt,
-              startPt,
-            ],
+            points: [[leadInPt[0], leadInPt[1], area.zTop + 1.5], leadInPt, startPt],
             feedMmMin: rampFeed,
           });
         } else {
@@ -429,7 +542,7 @@ export function generateToolpath(
       });
     }
   }
-  // 3. TROCHOIDAL HEM (NEW-AGE CONSTANT ENGAGEMENT)
+  // 5. TROCHOIDAL HEM (NEW-AGE CONSTANT ENGAGEMENT)
   else if (area.cycle === 'trochoidal_hem') {
     const islandFactor = 1 - Math.min(0.8, Math.max(0, area.islandAreaRatio ?? 0));
     removedVolumeMm3 = area.width * area.length * totalDepth * islandFactor;
@@ -449,7 +562,6 @@ export function generateToolpath(
       const startX = area.x - cutWidth / 2;
       const startY = area.y;
 
-      // Helical ramp entry into stock
       const helixR = Math.max(0.5, Math.min(dc * 0.35, loopRadiusY * 0.5));
       const rampPts: [number, number, number][] = [];
       for (let h = 0; h <= 16; h++) {
@@ -473,7 +585,6 @@ export function generateToolpath(
         feedMmMin: rampFeed,
       });
 
-      // Trochoidal loops progressing along X
       for (let t = 0; t <= numTrochoids; t++) {
         const cx = startX + (t / numTrochoids) * cutWidth;
         const cutPts: [number, number, number][] = [];
@@ -515,7 +626,6 @@ export function generateToolpath(
         }
       }
 
-      // Finish perimeter cleanup pass at z
       const perimLoop = buildPerimeterPoints(area, z, -dc / 2, 4);
       segments.push({
         type: 'cut',
@@ -532,7 +642,7 @@ export function generateToolpath(
     }
     effectiveEngagementDeg = Math.min(55, effectiveEngagementDeg);
   }
-  // 4. ADAPTIVE CLEARING (CONCENTRIC MORPHED OFFSET)
+  // 6. ADAPTIVE CLEARING
   else if (area.cycle === 'adaptive_clearing') {
     const islandFactor = 1 - Math.min(0.8, Math.max(0, area.islandAreaRatio ?? 0));
     removedVolumeMm3 = area.width * area.length * totalDepth * islandFactor;
@@ -545,7 +655,6 @@ export function generateToolpath(
       const z = axialLevels[li];
       const zPrev = li === 0 ? area.zTop + 1.0 : axialLevels[li - 1];
 
-      // Helical ramp center
       const helixR = Math.max(0.5, Math.min(dc * 0.35, maxHalf * 0.6));
       const rampPts: [number, number, number][] = [];
       for (let h = 0; h <= 14; h++) {
@@ -593,11 +702,14 @@ export function generateToolpath(
     }
     effectiveEngagementDeg = Math.min(68, effectiveEngagementDeg);
   }
-  // 5. HIGH-FEED MILLING & CONVENTIONAL FACING / POCKETING (ZIG-ZAG)
+  // 7. HIGH-FEED, FACE MILL ZIG, & CONVENTIONAL POCKET (ZIG-ZAG)
   else {
     const islandFactor = 1 - Math.min(0.8, Math.max(0, area.islandAreaRatio ?? 0));
     removedVolumeMm3 = area.width * area.length * totalDepth * islandFactor;
-    const isFace = area.featureType === 'face' || area.cycle === 'high_feed';
+    const isFace =
+      area.featureType === 'face' ||
+      area.cycle === 'high_feed' ||
+      area.cycle === 'face_mill_zig';
     const xMargin = isFace ? dc * 0.45 : -dc * 0.5;
     const ySpan = Math.max(1, area.length + (isFace ? dc * 0.2 : -dc));
     const stepY = Math.max(0.4, ae);
@@ -644,7 +756,10 @@ export function generateToolpath(
               [midX, Number(((y + yNext) / 2).toFixed(3)), z],
               [p1[0], Number(yNext.toFixed(3)), z],
             ],
-            feedMmMin: area.cycle === 'high_feed' ? feedMmMin : linkFeed,
+            feedMmMin:
+              area.cycle === 'high_feed' || area.cycle === 'face_mill_zig'
+                ? feedMmMin
+                : linkFeed,
           });
         } else {
           curPos = p1;

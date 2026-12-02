@@ -1,12 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { getControllerById } from '@/lib/cam/controllers';
 import { generateGCodeProgram } from '@/lib/cam/gcodeGenerator';
 import { getMaterialById } from '@/lib/cam/materials';
 import { evaluateSetup } from '@/lib/cam/physicsEngine';
 import {
+  ClampingZone,
+  ControllerFamily,
   EconomicsConfig,
   MachineSpec,
   MachiningArea,
   OperationSeq,
+  StockDimensions,
   ToolDefinition,
 } from '@/lib/cam/types';
 
@@ -16,9 +20,12 @@ export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as {
       format: 'csv' | 'gcode' | 'json';
+      controllerId?: ControllerFamily;
       partNumber?: string;
       materialId: string;
       machine: MachineSpec;
+      stock?: StockDimensions;
+      clampingZones?: ClampingZone[];
       tools: ToolDefinition[];
       areas: MachiningArea[];
       economics: EconomicsConfig;
@@ -26,13 +33,25 @@ export async function POST(req: NextRequest) {
     };
 
     const material = getMaterialById(body.materialId || '17-4ph-h900');
+    const controllerId =
+      body.controllerId ?? body.economics?.controllerId ?? 'siemens_840d';
+    const controller = getControllerById(controllerId);
+    const effectiveEconomics: EconomicsConfig = {
+      ...body.economics,
+      controllerId,
+    };
+
     const summary = evaluateSetup(
       body.areas,
       body.tools,
       material,
       body.machine,
-      body.economics,
-      body.activeOp ?? 'ALL'
+      effectiveEconomics,
+      body.activeOp ?? 'ALL',
+      {
+        stock: body.stock,
+        clampingZones: body.clampingZones,
+      }
     );
 
     if (body.format === 'gcode') {
@@ -41,9 +60,19 @@ export async function POST(req: NextRequest) {
         material,
         body.machine,
         summary,
-        body.tools
+        body.tools,
+        {
+          controllerId,
+          stock: body.stock,
+          clampingZones: body.clampingZones,
+        }
       );
-      return NextResponse.json({ format: 'gcode', content: gcode });
+      return NextResponse.json({
+        format: 'gcode',
+        fileExtension: controller.fileExtension,
+        controllerName: controller.name,
+        content: gcode,
+      });
     }
 
     if (body.format === 'csv') {
@@ -52,6 +81,7 @@ export async function POST(req: NextRequest) {
         'Operation Name',
         'Tool',
         'Cycle',
+        'Controller Cycle',
         'RPM',
         'Vc (m/min)',
         'Feed (mm/min)',
@@ -65,6 +95,7 @@ export async function POST(req: NextRequest) {
         'Tool Life (min)',
         'Op Time (s)',
         'Cost (INR)',
+        'Clamp Collision',
         'Status',
       ].join(',');
 
@@ -74,6 +105,7 @@ export async function POST(req: NextRequest) {
           `"${o.areaName.replace(/"/g, '""')}"`,
           `"${o.toolName.replace(/"/g, '""')}"`,
           o.cycle,
+          `"${(o.controllerCycleCode ?? '').replace(/"/g, '""')}"`,
           o.rpm,
           o.effectiveVc,
           o.feedMmMin,
@@ -87,24 +119,27 @@ export async function POST(req: NextRequest) {
           o.taylorToolLifeMin,
           o.totalOpTimeSec,
           o.costTotalINR,
+          o.clampCollision ? 'YES' : 'NO',
           o.status,
         ].join(',')
       );
 
       rows.push('');
       rows.push(
-        `SUMMARY,,Effective Part Cycle (s): ${summary.effectivePartCycleTimeSec},Parts/Hr: ${summary.partsPerHour},Peak Power (kW): ${summary.peakPowerKw},Peak Torque (Nm): ${summary.peakTorqueNm},Total Cost/Part (INR): ${summary.totalCostPerPartINR},Total Cost/Part (USD): ${summary.totalCostPerPartUSD}`
+        `SUMMARY,,Controller: ${controller.name},Effective Part Cycle (s): ${summary.effectivePartCycleTimeSec},Parts/Hr: ${summary.partsPerHour},Peak Power (kW): ${summary.peakPowerKw},Peak Torque (Nm): ${summary.peakTorqueNm},Total Cost/Part (INR): ${summary.totalCostPerPartINR},Total Cost/Part (USD): ${summary.totalCostPerPartUSD}`
       );
 
       return NextResponse.json({
         format: 'csv',
+        fileExtension: 'csv',
         content: [header, ...rows].join('\n'),
       });
     }
 
     return NextResponse.json({
       format: 'json',
-      content: JSON.stringify({ material, summary }, null, 2),
+      fileExtension: 'json',
+      content: JSON.stringify({ controller, material, summary }, null, 2),
     });
   } catch (err) {
     return NextResponse.json(

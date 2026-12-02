@@ -34,13 +34,18 @@ interface AreaPanelProps {
 
 const CYCLES: MachiningCycle[] = [
   'high_feed',
+  'face_mill_zig',
   'trochoidal_hem',
   'adaptive_clearing',
+  'plunge_roughing',
+  'circular_bore_mill',
   'conventional_pocket',
   'contour_finish',
   'spiral_finish',
   'rest_machining',
+  'chipbreak_drill',
   'peck_drill',
+  'rigid_tap',
   'helical_threadmill',
   'ream',
   'chamfer_2d',
@@ -200,9 +205,12 @@ export function AreaPanel({
                 }
                 className="rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-[10px] text-slate-200"
               >
+                <option value="OP10">OP10</option>
+                <option value="OP20">OP20</option>
                 <option value="OP30">OP30</option>
                 <option value="OP40">OP40</option>
                 <option value="OP50">OP50</option>
+                <option value="OP60">OP60</option>
               </select>
               <select
                 value={selected.featureType}

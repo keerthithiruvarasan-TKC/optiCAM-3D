@@ -2,10 +2,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getMaterialById } from '@/lib/cam/materials';
 import { runLeastCostOptimizer } from '@/lib/cam/optimizer';
 import {
+  ClampingZone,
   EconomicsConfig,
   MachineSpec,
   MachiningArea,
   OperationSeq,
+  StockDimensions,
   ToolDefinition,
 } from '@/lib/cam/types';
 
@@ -16,6 +18,8 @@ export async function POST(req: NextRequest) {
     const body = (await req.json()) as {
       materialId: string;
       machine: MachineSpec;
+      stock?: StockDimensions;
+      clampingZones?: ClampingZone[];
       tools: ToolDefinition[];
       areas: MachiningArea[];
       economics: EconomicsConfig;
@@ -36,7 +40,11 @@ export async function POST(req: NextRequest) {
       material,
       body.machine,
       body.economics,
-      body.activeOp ?? 'ALL'
+      body.activeOp ?? 'ALL',
+      {
+        stock: body.stock,
+        clampingZones: body.clampingZones,
+      }
     );
 
     return NextResponse.json(result);

@@ -1,5 +1,7 @@
+import { getControllerById } from './controllers';
 import { evaluateOperation, evaluateSetup } from './physicsEngine';
 import {
+  ClampingZone,
   CuttingParams,
   EconomicsConfig,
   MachineSpec,
@@ -9,20 +11,28 @@ import {
   OptimizationRecommendation,
   OptimizationResult,
   OperationSeq,
+  StockDimensions,
   ToolDefinition,
 } from './types';
 
-function getCandidateCycles(area: MachiningArea, tool: ToolDefinition): MachiningCycle[] {
+function getCandidateCycles(
+  area: MachiningArea,
+  tool: ToolDefinition,
+  material: MaterialSpec
+): MachiningCycle[] {
   switch (area.featureType) {
     case 'face':
       return tool.category === 'high_feed'
-        ? ['high_feed']
-        : ['high_feed', 'adaptive_clearing'];
+        ? ['high_feed', 'face_mill_zig']
+        : ['high_feed', 'face_mill_zig', 'adaptive_clearing'];
     case 'pocket':
     case 'slot':
+      if (area.shape === 'circle') {
+        return ['circular_bore_mill', 'trochoidal_hem', 'adaptive_clearing'];
+      }
       return tool.category === 'high_feed'
-        ? ['high_feed', 'adaptive_clearing']
-        : ['trochoidal_hem', 'adaptive_clearing'];
+        ? ['high_feed', 'adaptive_clearing', 'plunge_roughing']
+        : ['trochoidal_hem', 'adaptive_clearing', 'plunge_roughing'];
     case 'contour':
       if (area.cycle === 'rest_machining') return ['rest_machining'];
       if (area.cycle === 'adaptive_clearing' || area.cycle === 'trochoidal_hem') {
@@ -30,9 +40,13 @@ function getCandidateCycles(area: MachiningArea, tool: ToolDefinition): Machinin
       }
       return ['contour_finish', 'spiral_finish'];
     case 'hole':
-      return area.cycle === 'ream' ? ['ream'] : ['peck_drill'];
+      return area.cycle === 'ream'
+        ? ['ream']
+        : ['chipbreak_drill', 'peck_drill'];
     case 'thread':
-      return ['helical_threadmill'];
+      return material.hardnessHRC >= 36
+        ? ['helical_threadmill']
+        : ['helical_threadmill', 'rigid_tap'];
     case 'chamfer':
       return area.cycle === 'back_chamfer' ? ['back_chamfer'] : ['chamfer_2d'];
   }
@@ -61,7 +75,6 @@ function getSearchGridForCycle(
       let fz = recHm * fm;
 
       if (cycle === 'trochoidal_hem') {
-        // New-age HEM: deep axial (up to 1.5xD or full depth), light radial (8%–14% D) + RCTF boost
         const aeOptions = [dc * 0.09, dc * 0.13];
         for (const aeOpt of aeOptions) {
           ap = Math.min(depth, Math.min(tool.fluteLengthMm * 0.88, Math.max(1.2, dc * 1.35)));
@@ -79,10 +92,27 @@ function getSearchGridForCycle(
         continue;
       }
 
-      if (cycle === 'high_feed') {
+      if (cycle === 'high_feed' || cycle === 'face_mill_zig') {
         ae = Number((dc * 0.68).toFixed(2));
-        ap = Number(Math.min(depth, tool.category === 'high_feed' ? 0.55 : 0.4).toFixed(2));
-        fz = Number((recHm * fm * 1.5).toFixed(4)); // shallow lead-angle chip thinning boost
+        ap = Number(
+          Math.min(
+            depth,
+            cycle === 'high_feed'
+              ? tool.category === 'high_feed'
+                ? 0.55
+                : 0.4
+              : 1.0
+          ).toFixed(2)
+        );
+        fz = Number((recHm * fm * (cycle === 'high_feed' ? 1.5 : 1.1)).toFixed(4));
+      } else if (cycle === 'plunge_roughing') {
+        ae = Number((dc * 0.32).toFixed(2));
+        ap = depth;
+        fz = Number((recHm * fm).toFixed(4));
+      } else if (cycle === 'circular_bore_mill') {
+        ae = Number((dc * 0.22).toFixed(2));
+        ap = Number(Math.min(depth, Math.max(0.8, dc * 0.35)).toFixed(2));
+        fz = Number((recHm * fm * 1.2).toFixed(4));
       } else if (cycle === 'adaptive_clearing') {
         ae = Number((dc * 0.18).toFixed(2));
         ap = Number(Math.min(depth, Math.max(1.0, dc * 0.9)).toFixed(2));
@@ -91,11 +121,11 @@ function getSearchGridForCycle(
         ae = Number(Math.min(0.35, dc * 0.08).toFixed(2));
         ap = Number(Math.min(depth, Math.max(0.8, dc * 0.85)).toFixed(2));
         fz = Number((recHm * fm).toFixed(4));
-      } else if (cycle === 'peck_drill' || cycle === 'ream') {
+      } else if (cycle === 'peck_drill' || cycle === 'chipbreak_drill' || cycle === 'ream') {
         ae = dc;
         ap = depth;
         fz = Number((recHm * fm).toFixed(4));
-      } else if (cycle === 'helical_threadmill') {
+      } else if (cycle === 'helical_threadmill' || cycle === 'rigid_tap') {
         ae = Number((dc * 0.25).toFixed(2));
         ap = depth;
         fz = Number((recHm * fm).toFixed(4));
@@ -119,23 +149,30 @@ function getSearchGridForCycle(
   return candidates;
 }
 
-/**
- * Runs constrained least-cost optimization across all enabled machining areas:
- * 1. Upgrades conventional cycles to new-age cycles (Trochoidal HEM / High-Feed / Adaptive)
- * 2. Searches (Vc, fz, ae, ap) minimizing Total Cost per Part subject to spindle load, deflection, Ra, and Taylor tool life constraints
- * 3. Reorders operations within each OP setup to minimize ATC tool changes
- */
 export function runLeastCostOptimizer(
   areas: MachiningArea[],
   tools: ToolDefinition[],
   material: MaterialSpec,
   machine: MachineSpec,
   economics: EconomicsConfig,
-  opFilter: OperationSeq | 'ALL' = 'ALL'
+  opFilter: OperationSeq | 'ALL' = 'ALL',
+  extra?: {
+    stock?: StockDimensions;
+    clampingZones?: ClampingZone[];
+  }
 ): OptimizationResult {
-  const baseline = evaluateSetup(areas, tools, material, machine, economics, opFilter);
+  const baseline = evaluateSetup(
+    areas,
+    tools,
+    material,
+    machine,
+    economics,
+    opFilter,
+    extra
+  );
   const toolMap = new Map(tools.map((t) => [t.id, t]));
   const recommendations: OptimizationRecommendation[] = [];
+  const controller = getControllerById(economics.controllerId);
 
   const updatedAreas: MachiningArea[] = areas.map((area) => {
     if (!area.enabled || (opFilter !== 'ALL' && area.opSeq !== opFilter)) {
@@ -145,19 +182,28 @@ export function runLeastCostOptimizer(
     const currentTool = toolMap.get(area.assignedToolId) ?? tools[0];
     if (!currentTool) return { ...area };
 
-    // Remove raw override flags when optimizing parameters
     const cleanTool: ToolDefinition = {
       ...currentTool,
       overrideRpm: undefined,
       overrideFeed: undefined,
     };
 
-    const currentEval = evaluateOperation(area, currentTool, material, machine, economics);
-    const candidateCycles = getCandidateCycles(area, cleanTool);
+    const currentEval = evaluateOperation(
+      area,
+      currentTool,
+      material,
+      machine,
+      economics,
+      extra
+    );
+    const candidateCycles = getCandidateCycles(area, cleanTool, material);
 
     let bestArea: MachiningArea = { ...area };
     let bestEval = currentEval;
-    let bestScore = currentEval.status === 'overload' ? currentEval.costTotalINR + 500 : currentEval.costTotalINR;
+    let bestScore =
+      currentEval.status === 'overload'
+        ? currentEval.costTotalINR + 500
+        : currentEval.costTotalINR;
 
     for (const cycle of candidateCycles) {
       const grid = getSearchGridForCycle(area, cleanTool, cycle, material);
@@ -167,7 +213,14 @@ export function runLeastCostOptimizer(
           cycle,
           params,
         };
-        const res = evaluateOperation(trialArea, cleanTool, material, machine, economics);
+        const res = evaluateOperation(
+          trialArea,
+          cleanTool,
+          material,
+          machine,
+          economics,
+          extra
+        );
 
         const withinPower = res.spindlePowerPct <= economics.safetyMarginPct;
         const withinTorque = res.spindleTorquePct <= economics.safetyMarginPct;
@@ -181,7 +234,13 @@ export function runLeastCostOptimizer(
             ? true
             : res.deflectionUm <= area.toleranceMm * 1000 * 0.45;
 
-        const isFeasible = withinPower && withinTorque && withinLife && withinRa && withinDefl && res.status !== 'overload';
+        const isFeasible =
+          withinPower &&
+          withinTorque &&
+          withinLife &&
+          withinRa &&
+          withinDefl &&
+          res.status !== 'overload';
         const penalty = isFeasible
           ? 0
           : (withinPower ? 0 : 120) +
@@ -209,13 +268,15 @@ export function runLeastCostOptimizer(
 
     if (changed) {
       const reasons: string[] = [];
-      if (currentEval.status === 'overload') {
+      if (currentEval.status === 'overload' && !currentEval.clampCollision) {
         reasons.push(
           `Fixed ${material.name} thermal/spindle overload (${currentEval.effectiveVc} → ${bestEval.effectiveVc} m/min)`
         );
       }
       if (bestArea.cycle !== area.cycle) {
-        reasons.push(`Upgraded cycle ${area.cycle} → ${bestArea.cycle} for constant engagement & chip thinning`);
+        reasons.push(
+          `Upgraded ${area.cycle} → ${bestArea.cycle} (${bestEval.controllerCycleCode ?? controller.name})`
+        );
       }
       if (bestEval.totalOpTimeSec < currentEval.totalOpTimeSec * 0.96) {
         const dt = currentEval.totalOpTimeSec - bestEval.totalOpTimeSec;
@@ -253,14 +314,30 @@ export function runLeastCostOptimizer(
     return bestArea;
   });
 
-  // Group tools cleanly within each OP (roughing first, then drills/threads, then finish/chamfer, clustering identical tools)
-  const opOrder: Record<OperationSeq, number> = { OP30: 1, OP40: 2, OP50: 3 };
+  const opOrder: Record<OperationSeq, number> = {
+    OP10: 1,
+    OP20: 2,
+    OP30: 3,
+    OP40: 4,
+    OP50: 5,
+    OP60: 6,
+  };
   const phasePriority = (a: MachiningArea): number => {
     if (a.featureType === 'face') return 1;
-    if (a.cycle === 'high_feed' || a.cycle === 'trochoidal_hem' || a.cycle === 'adaptive_clearing' || a.cycle === 'conventional_pocket') return 2;
+    if (
+      a.cycle === 'high_feed' ||
+      a.cycle === 'face_mill_zig' ||
+      a.cycle === 'trochoidal_hem' ||
+      a.cycle === 'adaptive_clearing' ||
+      a.cycle === 'plunge_roughing' ||
+      a.cycle === 'circular_bore_mill' ||
+      a.cycle === 'conventional_pocket'
+    )
+      return 2;
     if (a.cycle === 'rest_machining') return 3;
-    if (a.cycle === 'peck_drill') return 4;
-    if (a.cycle === 'ream' || a.cycle === 'helical_threadmill') return 5;
+    if (a.cycle === 'peck_drill' || a.cycle === 'chipbreak_drill') return 4;
+    if (a.cycle === 'ream' || a.cycle === 'helical_threadmill' || a.cycle === 'rigid_tap')
+      return 5;
     if (a.cycle === 'contour_finish' || a.cycle === 'spiral_finish') return 6;
     return 7;
   };
@@ -271,7 +348,6 @@ export function runLeastCostOptimizer(
     return a.assignedToolId.localeCompare(b.assignedToolId);
   });
 
-  // Strip override flags from tools when evaluating optimized setup
   const cleanTools = tools.map((t) => ({
     ...t,
     overrideRpm: undefined,
@@ -284,7 +360,8 @@ export function runLeastCostOptimizer(
     material,
     machine,
     economics,
-    opFilter
+    opFilter,
+    extra
   );
 
   const cycleTimeSavedSec = Number(
@@ -322,14 +399,14 @@ export function runLeastCostOptimizer(
   );
 
   const insights: string[] = [
-    `Switching roughing pockets to Trochoidal HEM & High-Feed reduces radial arc-of-contact below 50° — preventing work-hardening and edge chipping in ${material.name}.`,
-    `SW 4-Axis Twin-Spindle parallel cutting divides effective cycle time per part by ${machine.spindleCount}× (${optimized.effectivePartCycleTimeSec.toFixed(1)}s/part, ${optimized.partsPerHour.toFixed(1)} parts/hr).`,
+    `Active Controller: ${controller.name} (${controller.hsmSmoothingCode}) applied to dynamic toolpaths.`,
+    `Upgrading roughing & drilling to Trochoidal HEM, High-Feed, and Chip-Break cycles lowers engagement & cuts non-cutting retract air-time in ${material.name}.`,
     `Tool sequence clustering reduced ATC switches by ${Math.max(0, baseline.atcCount - optimized.atcCount)} changes per cycle.`,
   ];
 
   if (baseline.overloadCount > 0 && optimized.overloadCount === 0) {
     insights.unshift(
-      `Resolved ${baseline.overloadCount} critical speed/thermal overload(s) from the original SS 304 tool-sheet defaults for ${material.name}.`
+      `Resolved ${baseline.overloadCount} critical speed/thermal overload(s) for ${material.name}.`
     );
   }
 

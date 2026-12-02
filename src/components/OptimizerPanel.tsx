@@ -3,20 +3,26 @@
 import React from 'react';
 import {
   ArrowRight,
+  Calculator,
   Check,
   RefreshCw,
   Sparkles,
   TrendingDown,
 } from 'lucide-react';
+import { CONTROLLERS } from '@/lib/cam/controllers';
+import { estimateMachineHourlyRate } from '@/lib/cam/costEstimator';
+import { getCycleDisplayName } from '@/lib/cam/indomimProject';
 import {
+  ControllerFamily,
   EconomicsConfig,
+  MachineSpec,
   OptimizationResult,
   SetupSummary,
 } from '@/lib/cam/types';
-import { getCycleDisplayName } from '@/lib/cam/indomimProject';
 
 interface OptimizerPanelProps {
   summary: SetupSummary;
+  machine: MachineSpec;
   economics: EconomicsConfig;
   onUpdateEconomics: (e: EconomicsConfig) => void;
   optimizationResult: OptimizationResult | null;
@@ -27,6 +33,7 @@ interface OptimizerPanelProps {
 
 export function OptimizerPanel({
   summary,
+  machine,
   economics,
   onUpdateEconomics,
   optimizationResult,
@@ -34,27 +41,91 @@ export function OptimizerPanel({
   onApplyOptimizations,
   isOptimizing,
 }: OptimizerPanelProps) {
+  const assumedRate = estimateMachineHourlyRate(machine, economics.inrPerUsd);
+  const isAssumedMachine = economics.machineRateMode === 'assumed';
+  const isAssumedTool = economics.toolCostMode === 'assumed';
+
   const fmtMoney = (inr: number) =>
     economics.currency === 'INR'
       ? `₹${inr.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
-      : `$${(inr / Math.max(1, economics.inrPerUsd)).toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
+      : `$${(inr / Math.max(1, economics.inrPerUsd)).toLocaleString('en-US', {
+          maximumFractionDigits: 2,
+        })}`;
 
   return (
     <div className="flex h-full flex-col gap-3 overflow-y-auto p-3">
       {/* Shop Economics Config */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5 space-y-2">
+      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5 space-y-2.5">
         <div className="flex items-center justify-between">
           <span className="text-xs font-bold text-slate-200">
-            Shop Cost Economics & Constraints
+            Controller, Machine Rate & Tool Cost
           </span>
           <span className="font-mono text-[10px] text-emerald-300">
-            Current: {fmtMoney(summary.totalCostPerPartINR)}/pc
+            {fmtMoney(summary.totalCostPerPartINR)}/pc
           </span>
         </div>
 
-        <div className="grid grid-cols-2 gap-1.5 font-mono text-[10px]">
-          <label className="text-slate-400">
-            Machine Rate (₹/hr)
+        {/* Controller Selector */}
+        <label className="block text-[10px] text-slate-400">
+          Active CNC Controller (HSM & Canned Cycles)
+          <select
+            value={economics.controllerId ?? 'siemens_840d'}
+            onChange={(e) =>
+              onUpdateEconomics({
+                ...economics,
+                controllerId: e.target.value as ControllerFamily,
+              })
+            }
+            className="mt-0.5 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] font-semibold text-cyan-300"
+          >
+            {CONTROLLERS.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        {/* Machine Hour Rate: Manual vs Auto-Assumed */}
+        <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-2 space-y-1.5">
+          <div className="flex items-center justify-between text-[10px]">
+            <span className="font-semibold text-slate-300">Machine Hour Rate</span>
+            <div className="flex items-center gap-1 rounded bg-slate-900 p-0.5 border border-slate-800">
+              <button
+                onClick={() =>
+                  onUpdateEconomics({ ...economics, machineRateMode: 'manual' })
+                }
+                className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                  !isAssumedMachine ? 'bg-cyan-500 text-slate-950' : 'text-slate-400'
+                }`}
+              >
+                Manual
+              </button>
+              <button
+                onClick={() =>
+                  onUpdateEconomics({
+                    ...economics,
+                    machineRateMode: 'assumed',
+                    machineRateINRPerHr: assumedRate.totalHourlyRateINR,
+                  })
+                }
+                className={`flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                  isAssumedMachine ? 'bg-amber-400 text-slate-950' : 'text-slate-400'
+                }`}
+              >
+                <Calculator className="h-2.5 w-2.5" /> Assumed
+              </button>
+            </div>
+          </div>
+
+          {isAssumedMachine ? (
+            <div className="text-[10px] text-amber-200/90 font-mono">
+              Auto: ₹{assumedRate.totalHourlyRateINR}/hr (${assumedRate.totalHourlyRateUSD}/hr)
+              <div className="text-[9px] text-slate-400 font-sans mt-0.5">
+                {assumedRate.explanation}
+              </div>
+            </div>
+          ) : (
             <input
               type="number"
               step={100}
@@ -66,15 +137,45 @@ export function OptimizerPanel({
                   machineRateINRPerHr: Math.max(100, Number(e.target.value)),
                 })
               }
-              className="mt-0.5 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-100"
+              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[11px] text-slate-100"
             />
-          </label>
+          )}
+        </div>
+
+        {/* Tool Cost Mode: Manual vs Auto-Assumed */}
+        <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/70 px-2 py-1.5 text-[10px]">
+          <span className="font-semibold text-slate-300">Tool Cost Source</span>
+          <div className="flex items-center gap-1 rounded bg-slate-900 p-0.5 border border-slate-800">
+            <button
+              onClick={() =>
+                onUpdateEconomics({ ...economics, toolCostMode: 'manual' })
+              }
+              className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                !isAssumedTool ? 'bg-cyan-500 text-slate-950' : 'text-slate-400'
+              }`}
+            >
+              Tool List Entry
+            </button>
+            <button
+              onClick={() =>
+                onUpdateEconomics({ ...economics, toolCostMode: 'assumed' })
+              }
+              className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                isAssumedTool ? 'bg-amber-400 text-slate-950' : 'text-slate-400'
+              }`}
+            >
+              Auto-Assume All
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-3 gap-1.5 font-mono text-[10px]">
           <label className="text-slate-400">
-            Annual Volume (pcs)
+            Annual Vol
             <input
               type="number"
               step={500}
-              min={100}
+              min={1}
               value={economics.annualVolume}
               onChange={(e) =>
                 onUpdateEconomics({
@@ -82,11 +183,11 @@ export function OptimizerPanel({
                   annualVolume: Math.max(1, Number(e.target.value)),
                 })
               }
-              className="mt-0.5 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-100"
+              className="mt-0.5 w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100"
             />
           </label>
           <label className="text-slate-400">
-            Safety Spindle Limit (%)
+            Max Load %
             <input
               type="number"
               min={50}
@@ -98,14 +199,14 @@ export function OptimizerPanel({
                   safetyMarginPct: Math.min(95, Math.max(50, Number(e.target.value))),
                 })
               }
-              className="mt-0.5 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-100"
+              className="mt-0.5 w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100"
             />
           </label>
           <label className="text-slate-400">
-            Min Tool Life (min)
+            Min Life (m)
             <input
               type="number"
-              min={10}
+              min={5}
               max={120}
               value={economics.minToolLifeMin}
               onChange={(e) =>
@@ -114,7 +215,7 @@ export function OptimizerPanel({
                   minToolLifeMin: Math.max(5, Number(e.target.value)),
                 })
               }
-              className="mt-0.5 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-100"
+              className="mt-0.5 w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100"
             />
           </label>
         </div>
@@ -131,8 +232,8 @@ export function OptimizerPanel({
           )}
           <span>
             {isOptimizing
-              ? 'Running New-Age Cycle Optimization...'
-              : 'Run Least-Cost New-Age Optimizer'}
+              ? 'Optimizing Controller Cycles & Cost...'
+              : 'Run Least-Cost Controller Cycle Optimizer'}
           </span>
         </button>
       </div>
@@ -140,7 +241,6 @@ export function OptimizerPanel({
       {/* Optimization Results */}
       {optimizationResult ? (
         <div className="space-y-2.5">
-          {/* Before vs After Summary */}
           <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-2.5 space-y-2">
             <div className="flex items-center justify-between">
               <span className="flex items-center gap-1.5 text-xs font-bold text-emerald-300">
@@ -201,7 +301,6 @@ export function OptimizerPanel({
             </ul>
           </div>
 
-          {/* Per-Operation Recommendations */}
           <div className="space-y-1.5">
             <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1">
               Operation Upgrades ({optimizationResult.recommendations.length})
@@ -229,9 +328,8 @@ export function OptimizerPanel({
         </div>
       ) : (
         <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/40 p-4 text-center text-xs text-slate-400">
-          Click <strong className="text-emerald-300">Run Least-Cost New-Age Optimizer</strong> to
-          automatically upgrade conventional milling to Trochoidal HEM & High-Feed cycles, resolve
-          17-4 PH H900 thermal overloads, and minimize total cost per part.
+          Select your CNC controller & cost mode above, then click{' '}
+          <strong className="text-emerald-300">Run Least-Cost Controller Cycle Optimizer</strong>.
         </div>
       )}
     </div>

@@ -7,12 +7,15 @@ import {
   Box,
   Crosshair,
   Eye,
+  Lock,
   Pause,
   Play,
   RotateCcw,
   SquareMousePointer,
 } from 'lucide-react';
+import { ParsedPartMesh } from '@/lib/cam/cadParsers';
 import {
+  ClampingZone,
   MachiningArea,
   OperationResult,
   StockDimensions,
@@ -20,17 +23,27 @@ import {
 } from '@/lib/cam/types';
 import { OcctParsedMesh } from '@/lib/client/occtLoader';
 
+export type ViewportDrawMode = 'none' | 'area' | 'clamp';
+
 interface CamViewport3DProps {
   stock: StockDimensions;
+  partMesh?: ParsedPartMesh | null;
+  clampingZones?: ClampingZone[];
   areas: MachiningArea[];
   operations: OperationResult[];
   tools: ToolDefinition[];
   selectedAreaId: string | null;
   onSelectArea: (areaId: string) => void;
   stepMeshes: Record<string, OcctParsedMesh>;
-  drawMode: boolean;
-  onToggleDrawMode: () => void;
+  drawMode: ViewportDrawMode;
+  onSetDrawMode: (mode: ViewportDrawMode) => void;
   onCreateAreaFromDraw: (rect: {
+    x: number;
+    y: number;
+    width: number;
+    length: number;
+  }) => void;
+  onCreateClampFromDraw: (rect: {
     x: number;
     y: number;
     width: number;
@@ -47,19 +60,16 @@ interface TimelineSample {
   cumTimeSec: number;
 }
 
-// Note: CAM coords are X (length), Y (width), Z (up, 0 = stock top, negative = depth).
-// In Three.js: +X = CAM X, +Y = CAM Z (up), +Z = -CAM Y (so top view aligns X right, Y up).
 function camToThree(x: number, y: number, z: number): THREE.Vector3 {
   return new THREE.Vector3(x, z, -y);
 }
 
-function buildToolMeshFromDefinition(
+export function buildToolMeshFromDefinition(
   tool: ToolDefinition,
   stepMesh?: OcctParsedMesh
 ): THREE.Group {
   const group = new THREE.Group();
 
-  // If user imported a real STEP B-Rep via OpenCASCADE WASM, render that exact 3D mesh!
   if (stepMesh && stepMesh.positions.length > 0) {
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.BufferAttribute(stepMesh.positions, 3));
@@ -77,7 +87,6 @@ function buildToolMeshFromDefinition(
       roughness: 0.25,
     });
     const mesh = new THREE.Mesh(geom, mat);
-    // Align STEP principal axis to +Y (Three.js spindle up) with tip at Y=0
     const { min, max } = stepMesh.boundingBox;
     const cx = (min[0] + max[0]) / 2;
     const cy = (min[1] + max[1]) / 2;
@@ -93,7 +102,6 @@ function buildToolMeshFromDefinition(
     }
     group.add(mesh);
   } else {
-    // Build smooth revolved solid carbide cutter + flutes from tool.profile
     const pts = (tool.profile.length > 1
       ? tool.profile
       : [
@@ -112,7 +120,6 @@ function buildToolMeshFromDefinition(
     const cutterMesh = new THREE.Mesh(cutterGeom, cutterMat);
     group.add(cutterMesh);
 
-    // Visual helical/flute ribs on cutting zone for rotation visibility
     const fluteH = Math.max(2, tool.fluteLengthMm || 6);
     const rCut = Math.max(0.3, tool.diameterMm / 2);
     const fluteGeo = new THREE.BoxGeometry(rCut * 2.04, fluteH, Math.max(0.25, rCut * 0.22));
@@ -126,7 +133,6 @@ function buildToolMeshFromDefinition(
     group.add(fluteBar);
   }
 
-  // HSK-A63 Hydraulic Chuck / Holder Collar above OAL
   const oal = Math.max(25, tool.overallLengthMm || 55);
   const holderPts = [
     new THREE.Vector2(Math.max(5, tool.shankDiameterMm / 2 + 2), oal - 8),
@@ -150,6 +156,8 @@ function buildToolMeshFromDefinition(
 
 export function CamViewport3D({
   stock,
+  partMesh,
+  clampingZones = [],
   areas,
   operations,
   tools,
@@ -157,8 +165,9 @@ export function CamViewport3D({
   onSelectArea,
   stepMeshes,
   drawMode,
-  onToggleDrawMode,
+  onSetDrawMode,
   onCreateAreaFromDraw,
+  onCreateClampFromDraw,
 }: CamViewport3DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -172,8 +181,9 @@ export function CamViewport3D({
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [speedMult, setSpeedMult] = useState<number>(8);
-  const [progress, setProgress] = useState(0); // 0..1
+  const [progress, setProgress] = useState(0);
   const [showStock, setShowStock] = useState(true);
+  const [showClamps, setShowClamps] = useState(true);
   const [showRapids, setShowRapids] = useState(true);
 
   const progressRef = useRef(0);
@@ -187,7 +197,6 @@ export function CamViewport3D({
     speedMultRef.current = speedMult;
   }, [speedMult]);
 
-  // Flatten all operation segments into a smooth simulation timeline
   const timeline = useMemo(() => {
     const samples: TimelineSample[] = [];
     let cumTime = 0;
@@ -224,7 +233,6 @@ export function CamViewport3D({
     timelineRef.current = timeline;
   }, [timeline]);
 
-  // Current interpolated sample for HUD
   const currentSample = useMemo(() => {
     if (timeline.samples.length === 0) return null;
     const targetTime = progress * timeline.totalSimSec;
@@ -239,7 +247,6 @@ export function CamViewport3D({
     return chosen;
   }, [progress, timeline]);
 
-  // Initialize Three.js WebGL scene once
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -254,7 +261,7 @@ export function CamViewport3D({
       0.5,
       3000
     );
-    camera.position.set(145, 130, 155);
+    camera.position.set(150, 135, 165);
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -269,8 +276,7 @@ export function CamViewport3D({
     controls.update();
     controlsRef.current = controls;
 
-    // Industrial CAD lighting
-    scene.add(new THREE.AmbientLight(0xdbeafe, 0.75));
+    scene.add(new THREE.AmbientLight(0xdbeafe, 0.78));
     const dir1 = new THREE.DirectionalLight(0xffffff, 1.35);
     dir1.position.set(160, 240, 140);
     scene.add(dir1);
@@ -278,9 +284,8 @@ export function CamViewport3D({
     dir2.position.set(-140, 90, -140);
     scene.add(dir2);
 
-    // Reference machine table grid at bottom of stock
-    const grid = new THREE.GridHelper(320, 32, 0x1e293b, 0x0f172a);
-    grid.position.y = -stock.thicknessZ - 0.1;
+    const grid = new THREE.GridHelper(340, 34, 0x1e293b, 0x0f172a);
+    grid.position.y = -stock.thicknessZ - 0.5;
     scene.add(grid);
 
     const axes = new THREE.AxesHelper(30);
@@ -327,7 +332,6 @@ export function CamViewport3D({
         }
       }
 
-      // Update animated tool position & spindle spin
       if (toolAnchorRef.current && tl.samples.length > 0) {
         const targetSec = progressRef.current * tl.totalSimSec;
         let idx = 0;
@@ -347,7 +351,6 @@ export function CamViewport3D({
         const iz = s0.z + (s1.z - s0.z) * alpha;
 
         toolAnchorRef.current.position.copy(camToThree(ix, iy, iz));
-        // Spin tool visually
         const spinRate = isPlayingRef.current ? 18 : 2.5;
         toolAnchorRef.current.rotation.y += dt * spinRate;
       }
@@ -369,54 +372,162 @@ export function CamViewport3D({
     };
   }, [stock.lengthX, stock.widthY, stock.thicknessZ]);
 
-  // Rebuild Stock, Machining Areas, and Toolpaths whenever state changes
+  // Rebuild Stock Form, Uploaded 3D Part, Clamps, Machining Areas, and Toolpaths
   useEffect(() => {
     const group = dynamicGroupRef.current;
     if (!group) return;
 
     while (group.children.length > 0) {
-      const child = group.children[0];
-      group.remove(child);
+      group.remove(group.children[0]);
     }
     clickableMeshesRef.current = [];
     stockTopPlaneRef.current = null;
 
-    // 1. Stock Billet
+    const form = stock.form ?? 'rectangular_block';
+
+    // 1. Render Stock Blank Form (Block / Rod / Hollow Tube / Near-Net MIM)
     if (showStock) {
-      const stockGeo = new THREE.BoxGeometry(
-        stock.lengthX,
-        stock.thicknessZ,
-        stock.widthY
-      );
       const stockMat = new THREE.MeshPhysicalMaterial({
-        color: 0x334155,
+        color: form === 'near_net_mim_casting' ? 0x0d9488 : 0x334155,
         metalness: 0.45,
         roughness: 0.45,
         transparent: true,
-        opacity: 0.28,
+        opacity: 0.25,
         depthWrite: false,
       });
-      const stockMesh = new THREE.Mesh(stockGeo, stockMat);
-      stockMesh.position.set(0, -stock.thicknessZ / 2, 0);
-      group.add(stockMesh);
 
-      const edges = new THREE.EdgesGeometry(stockGeo);
-      const lineMat = new THREE.LineBasicMaterial({ color: 0x64748b, transparent: true, opacity: 0.7 });
-      const wireframe = new THREE.LineSegments(edges, lineMat);
-      wireframe.position.copy(stockMesh.position);
-      group.add(wireframe);
+      if (form === 'cylindrical_rod' || form === 'hollow_tube') {
+        const odR = (stock.outerDiameterMm ?? stock.widthY) / 2;
+        const cylGeo = new THREE.CylinderGeometry(odR, odR, stock.lengthX, 36);
+        cylGeo.rotateZ(Math.PI / 2); // Align cylinder along X axis
+        const cylMesh = new THREE.Mesh(cylGeo, stockMat);
+        cylMesh.position.set(0, -odR, 0);
+        group.add(cylMesh);
+
+        const edges = new THREE.EdgesGeometry(cylGeo);
+        const wire = new THREE.LineSegments(
+          edges,
+          new THREE.LineBasicMaterial({ color: 0x64748b, transparent: true, opacity: 0.65 })
+        );
+        wire.position.copy(cylMesh.position);
+        group.add(wire);
+
+        if (form === 'hollow_tube' && stock.innerDiameterMm && stock.innerDiameterMm > 0) {
+          const idR = Math.min(odR * 0.9, stock.innerDiameterMm / 2);
+          const boreGeo = new THREE.CylinderGeometry(idR, idR, stock.lengthX + 0.4, 28);
+          boreGeo.rotateZ(Math.PI / 2);
+          const boreWire = new THREE.LineSegments(
+            new THREE.EdgesGeometry(boreGeo),
+            new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.5 })
+          );
+          boreWire.position.set(0, -odR, 0);
+          group.add(boreWire);
+        }
+      } else {
+        const stockGeo = new THREE.BoxGeometry(
+          stock.lengthX,
+          stock.thicknessZ,
+          stock.widthY
+        );
+        const stockMesh = new THREE.Mesh(stockGeo, stockMat);
+        stockMesh.position.set(0, -stock.thicknessZ / 2, 0);
+        group.add(stockMesh);
+
+        const edges = new THREE.EdgesGeometry(stockGeo);
+        const wire = new THREE.LineSegments(
+          edges,
+          new THREE.LineBasicMaterial({
+            color: form === 'near_net_mim_casting' ? 0x2dd4bf : 0x64748b,
+            transparent: true,
+            opacity: 0.7,
+          })
+        );
+        wire.position.copy(stockMesh.position);
+        group.add(wire);
+      }
     }
 
-    // Invisible top-plane raycast target for Draw-Area mode
-    const planeGeo = new THREE.PlaneGeometry(stock.lengthX, stock.widthY);
+    // 2. Render Uploaded Custom 3D Component Mesh inside the Stock!
+    if (partMesh && partMesh.positions.length > 0) {
+      const pGeo = new THREE.BufferGeometry();
+      pGeo.setAttribute('position', new THREE.BufferAttribute(partMesh.positions, 3));
+      if (partMesh.normals && partMesh.normals.length === partMesh.positions.length) {
+        pGeo.setAttribute('normal', new THREE.BufferAttribute(partMesh.normals, 3));
+      } else {
+        pGeo.computeVertexNormals();
+      }
+      if (partMesh.indices) {
+        pGeo.setIndex(new THREE.BufferAttribute(partMesh.indices, 1));
+      }
+      const pMat = new THREE.MeshStandardMaterial({
+        color: 0x94a3b8,
+        metalness: 0.65,
+        roughness: 0.32,
+        transparent: true,
+        opacity: 0.78,
+      });
+      const pMesh = new THREE.Mesh(pGeo, pMat);
+      const { min, max } = partMesh.boundingBox;
+      const cx = (min[0] + max[0]) / 2;
+      const cy = (min[1] + max[1]) / 2;
+      const cz = (min[2] + max[2]) / 2;
+      pMesh.rotation.x = -Math.PI / 2;
+      pMesh.position.set(-cx, -stock.thicknessZ / 2, cy);
+      // Adjust Y centering after -90deg X rotation
+      const spanZ = max[2] - min[2];
+      pMesh.position.y = -stock.thicknessZ / 2 - cz + spanZ * 0.0;
+      group.add(pMesh);
+    }
+
+    // Invisible top-plane raycast target for Draw-Area and Draw-Clamp modes
+    const planeGeo = new THREE.PlaneGeometry(stock.lengthX * 1.4, stock.widthY * 1.4);
     planeGeo.rotateX(-Math.PI / 2);
-    const planeMat = new THREE.MeshBasicMaterial({ visible: false });
-    const topPlane = new THREE.Mesh(planeGeo, planeMat);
+    const topPlane = new THREE.Mesh(
+      planeGeo,
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
     topPlane.position.set(0, 0.05, 0);
     group.add(topPlane);
     stockTopPlaneRef.current = topPlane;
 
-    // 2. Machining Areas as 3D highlighted regions
+    // 3. Render Clamping / Workholding Zones (Amber/Crimson Metallic Jaws & Keep-Out Wireframe)
+    if (showClamps) {
+      for (const cl of clampingZones) {
+        if (!cl.enabled) continue;
+        const cHeight = Math.max(1.5, cl.zTop - cl.zBottom);
+        const cGeo = new THREE.BoxGeometry(
+          Math.max(2, cl.width),
+          cHeight,
+          Math.max(2, cl.length)
+        );
+        const cMat = new THREE.MeshStandardMaterial({
+          color: cl.clampType === 'toe_clamp' ? 0xdc2626 : 0xd97706,
+          metalness: 0.7,
+          roughness: 0.35,
+          transparent: true,
+          opacity: 0.72,
+        });
+        const cMesh = new THREE.Mesh(cGeo, cMat);
+        const centerZ = (cl.zTop + cl.zBottom) / 2;
+        cMesh.position.copy(camToThree(cl.x, cl.y, centerZ));
+        group.add(cMesh);
+
+        // Safety Keep-Out Margin Wireframe
+        const marginGeo = new THREE.BoxGeometry(
+          Math.max(2, cl.width + cl.keepOutMarginMm * 2),
+          cHeight + 2,
+          Math.max(2, cl.length + cl.keepOutMarginMm * 2)
+        );
+        const marginWire = new THREE.LineSegments(
+          new THREE.EdgesGeometry(marginGeo),
+          new THREE.LineBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.85 })
+        );
+        marginWire.position.copy(cMesh.position);
+        group.add(marginWire);
+      }
+    }
+
+    // 4. Render Machining Areas
     for (const area of areas) {
       if (!area.enabled) continue;
       const depth = Math.max(0.25, area.zTop - area.zBottom);
@@ -465,7 +576,7 @@ export function CamViewport3D({
       }
     }
 
-    // 3. 3D Toolpaths
+    // 5. Render 3D Toolpaths
     for (const op of operations) {
       const isSelectedOp = op.areaId === selectedAreaId;
       for (const seg of op.segments) {
@@ -494,13 +605,11 @@ export function CamViewport3D({
           transparent: true,
           opacity,
         });
-        const line = new THREE.Line(geo, mat);
-        group.add(line);
+        group.add(new THREE.Line(geo, mat));
       }
     }
-  }, [stock, areas, operations, selectedAreaId, showStock, showRapids]);
+  }, [stock, partMesh, clampingZones, areas, operations, selectedAreaId, showStock, showClamps, showRapids]);
 
-  // Swap 3D Tool Mesh whenever active operation / selected tool changes
   const activeTool = useMemo(() => {
     const activeOpId = currentSample?.op.toolId;
     const selectedArea = areas.find((a) => a.id === selectedAreaId);
@@ -521,7 +630,6 @@ export function CamViewport3D({
     );
     anchor.add(toolModel);
 
-    // Position tool at selected operation's start if idle
     if (!isPlaying && timeline.samples.length > 0) {
       const firstMatch =
         timeline.samples.find((s) => s.op.areaId === selectedAreaId) ??
@@ -530,11 +638,10 @@ export function CamViewport3D({
     }
   }, [activeTool, stepMeshes, selectedAreaId, isPlaying, timeline]);
 
-  // Disable OrbitControls during Draw-Area drag mode & handle raycast click/drag
   useEffect(() => {
     const controls = controlsRef.current;
     if (controls) {
-      controls.enabled = !drawMode;
+      controls.enabled = drawMode === 'none';
     }
   }, [drawMode]);
 
@@ -558,7 +665,7 @@ export function CamViewport3D({
       getPointerNDC(e);
       raycaster.setFromCamera(pointer, camera);
 
-      if (drawMode && stockTopPlaneRef.current) {
+      if (drawMode !== 'none' && stockTopPlaneRef.current) {
         const hits = raycaster.intersectObject(stockTopPlaneRef.current, false);
         if (hits.length > 0) {
           dragStart = hits[0].point.clone();
@@ -566,7 +673,6 @@ export function CamViewport3D({
         return;
       }
 
-      // Click-to-select machining area
       const hits = raycaster.intersectObjects(clickableMeshesRef.current, false);
       if (hits.length > 0 && hits[0].object.userData?.areaId) {
         onSelectArea(hits[0].object.userData.areaId as string);
@@ -574,7 +680,14 @@ export function CamViewport3D({
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      if (!drawMode || !dragStart || !cameraRef.current || !stockTopPlaneRef.current || !sceneRef.current) return;
+      if (
+        drawMode === 'none' ||
+        !dragStart ||
+        !cameraRef.current ||
+        !stockTopPlaneRef.current ||
+        !sceneRef.current
+      )
+        return;
       getPointerNDC(e);
       raycaster.setFromCamera(pointer, cameraRef.current);
       const hits = raycaster.intersectObject(stockTopPlaneRef.current, false);
@@ -586,22 +699,28 @@ export function CamViewport3D({
         const cz = (pt.z + dragStart.z) / 2;
 
         if (!dragPreviewMeshRef.current) {
-          const geo = new THREE.BoxGeometry(1, 1.5, 1);
+          const geo = new THREE.BoxGeometry(1, 2, 1);
           const mat = new THREE.MeshBasicMaterial({
-            color: 0x10b981,
+            color: drawMode === 'clamp' ? 0xf59e0b : 0x10b981,
             transparent: true,
-            opacity: 0.45,
+            opacity: 0.5,
           });
           dragPreviewMeshRef.current = new THREE.Mesh(geo, mat);
           sceneRef.current.add(dragPreviewMeshRef.current);
         }
         dragPreviewMeshRef.current.scale.set(w, 1, l);
-        dragPreviewMeshRef.current.position.set(cx, 0.2, cz);
+        dragPreviewMeshRef.current.position.set(cx, 0.4, cz);
       }
     };
 
     const onPointerUp = (e: PointerEvent) => {
-      if (!drawMode || !dragStart || !cameraRef.current || !stockTopPlaneRef.current) return;
+      if (
+        drawMode === 'none' ||
+        !dragStart ||
+        !cameraRef.current ||
+        !stockTopPlaneRef.current
+      )
+        return;
       getPointerNDC(e);
       raycaster.setFromCamera(pointer, cameraRef.current);
       const hits = raycaster.intersectObject(stockTopPlaneRef.current, false);
@@ -617,7 +736,11 @@ export function CamViewport3D({
         const length = Math.max(8, Math.round(Math.abs(pt.z - dragStart.z)));
         const camX = Math.round((pt.x + dragStart.x) / 2);
         const camY = Math.round(-(pt.z + dragStart.z) / 2);
-        onCreateAreaFromDraw({ x: camX, y: camY, width, length });
+        if (drawMode === 'clamp') {
+          onCreateClampFromDraw({ x: camX, y: camY, width, length });
+        } else {
+          onCreateAreaFromDraw({ x: camX, y: camY, width, length });
+        }
       }
       dragStart = null;
     };
@@ -630,15 +753,15 @@ export function CamViewport3D({
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
     };
-  }, [drawMode, onCreateAreaFromDraw, onSelectArea]);
+  }, [drawMode, onCreateAreaFromDraw, onCreateClampFromDraw, onSelectArea]);
 
   const setCameraPreset = (preset: 'iso' | 'top' | 'front' | 'side') => {
     const cam = cameraRef.current;
     const ctrl = controlsRef.current;
     if (!cam || !ctrl) return;
     ctrl.target.set(0, -4, 0);
-    if (preset === 'iso') cam.position.set(145, 130, 155);
-    else if (preset === 'top') cam.position.set(0, 210, 0.1);
+    if (preset === 'iso') cam.position.set(150, 135, 165);
+    else if (preset === 'top') cam.position.set(0, 220, 0.1);
     else if (preset === 'front') cam.position.set(0, 25, 200);
     else cam.position.set(200, 25, 0);
     ctrl.update();
@@ -671,7 +794,15 @@ export function CamViewport3D({
               showStock ? 'bg-slate-800 text-cyan-300' : 'text-slate-500 hover:text-slate-300'
             }`}
           >
-            <Box className="h-3 w-3" /> Stock
+            <Box className="h-3 w-3" /> Blank
+          </button>
+          <button
+            onClick={() => setShowClamps((c) => !c)}
+            className={`flex items-center gap-1 rounded px-2 py-1 text-[10px] font-semibold transition ${
+              showClamps ? 'bg-slate-800 text-amber-300' : 'text-slate-500 hover:text-slate-300'
+            }`}
+          >
+            <Lock className="h-3 w-3" /> Clamps
           </button>
           <button
             onClick={() => setShowRapids((r) => !r)}
@@ -683,18 +814,33 @@ export function CamViewport3D({
           </button>
         </div>
 
-        <button
-          onClick={onToggleDrawMode}
-          className={`pointer-events-auto flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold shadow-lg transition ${
-            drawMode
-              ? 'border-emerald-400 bg-emerald-500 text-slate-950 animate-pulse'
-              : 'border-slate-700/80 bg-slate-900/90 text-slate-200 hover:border-cyan-500/60'
-          }`}
-          title="Click & drag directly on the 3D stock billet to define a new machining area"
-        >
-          <SquareMousePointer className="h-3.5 w-3.5" />
-          <span>{drawMode ? 'Drag on 3D Stock...' : 'Draw Area on 3D Stock'}</span>
-        </button>
+        <div className="pointer-events-auto flex items-center gap-1.5">
+          <button
+            onClick={() => onSetDrawMode(drawMode === 'clamp' ? 'none' : 'clamp')}
+            className={`flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold shadow-lg transition ${
+              drawMode === 'clamp'
+                ? 'border-amber-400 bg-amber-500 text-slate-950 animate-pulse'
+                : 'border-slate-700/80 bg-slate-900/90 text-amber-300 hover:border-amber-500/60'
+            }`}
+            title="Click & drag on 3D stock to define a clamping / keep-out zone"
+          >
+            <Lock className="h-3 w-3" />
+            <span>{drawMode === 'clamp' ? 'Drag Clamp...' : 'Draw Clamp'}</span>
+          </button>
+
+          <button
+            onClick={() => onSetDrawMode(drawMode === 'area' ? 'none' : 'area')}
+            className={`flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold shadow-lg transition ${
+              drawMode === 'area'
+                ? 'border-emerald-400 bg-emerald-500 text-slate-950 animate-pulse'
+                : 'border-slate-700/80 bg-slate-900/90 text-slate-200 hover:border-cyan-500/60'
+            }`}
+            title="Click & drag on 3D stock to define a machining area"
+          >
+            <SquareMousePointer className="h-3.5 w-3.5" />
+            <span>{drawMode === 'area' ? 'Drag Area...' : 'Draw Area'}</span>
+          </button>
+        </div>
       </div>
 
       {/* Live CNC Telemetry Overlay */}
@@ -704,7 +850,7 @@ export function CamViewport3D({
             <Crosshair className="h-3 w-3" /> Live Spindle
           </span>
           <span className="text-[10px] text-slate-400">
-            {currentSample?.op.opSeq ?? 'IDLE'}
+            {currentSample?.op.controllerCycleCode ?? currentSample?.op.opSeq ?? 'IDLE'}
           </span>
         </div>
         <div className="grid grid-cols-3 gap-1 text-slate-300 tabular-nums">
@@ -738,18 +884,15 @@ export function CamViewport3D({
             </span>
           </div>
         </div>
-        <div className="mt-1.5 flex items-center gap-2 text-[9px] text-slate-400">
+        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[9px] text-slate-400">
           <span className="flex items-center gap-1">
-            <span className="h-1.5 w-3 rounded bg-emerald-400" /> HEM/HFM
+            <span className="h-1.5 w-2.5 rounded bg-emerald-400" /> HEM/HFM
           </span>
           <span className="flex items-center gap-1">
-            <span className="h-1.5 w-3 rounded bg-cyan-400" /> Cut
+            <span className="h-1.5 w-2.5 rounded bg-cyan-400" /> Cut
           </span>
           <span className="flex items-center gap-1">
-            <span className="h-1.5 w-3 rounded bg-amber-400" /> Ramp
-          </span>
-          <span className="flex items-center gap-1">
-            <span className="h-1.5 w-3 rounded bg-rose-400" /> Rapid
+            <span className="h-1.5 w-2.5 rounded bg-amber-500" /> Clamp
           </span>
         </div>
       </div>
@@ -757,7 +900,9 @@ export function CamViewport3D({
       {/* Three.js Canvas Mount */}
       <div
         ref={containerRef}
-        className={`h-full w-full flex-1 ${drawMode ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'}`}
+        className={`h-full w-full flex-1 ${
+          drawMode !== 'none' ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
+        }`}
       />
 
       {/* Bottom Simulation Playback Bar */}
