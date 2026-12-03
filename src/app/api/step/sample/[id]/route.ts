@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { INDOMIM_TOOLS } from '@/lib/cam/indomimProject';
 import { generateToolStepContent } from '@/lib/cam/stepGenerator';
+import { STANDARD_CARBIDE_TOOLS } from '@/lib/cam/universalProject';
 
 export const runtime = 'nodejs';
 
@@ -9,7 +9,8 @@ export async function GET(
   context: { params: Promise<{ id: string }> }
 ) {
   const { id } = await context.params;
-  const tool = INDOMIM_TOOLS.find((t) => t.id === id) ?? INDOMIM_TOOLS[0];
+  const tool =
+    STANDARD_CARBIDE_TOOLS.find((t) => t.id === id) ?? STANDARD_CARBIDE_TOOLS[0];
   const stepText = generateToolStepContent(tool);
   const safeFileName = tool.name.replace(/[^a-zA-Z0-9._-]+/g, '_') + '.step';
 

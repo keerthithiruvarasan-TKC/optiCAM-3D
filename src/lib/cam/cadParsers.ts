@@ -1,7 +1,27 @@
+export interface PartSubMesh {
+  name?: string;
+  color?: [number, number, number];
+  positions: Float32Array;
+  normals?: Float32Array;
+  indices?: Uint32Array;
+}
+
+export interface DetectedCadFeature {
+  type: 'top_face' | 'pocket_floor' | 'through_hole' | 'outer_contour';
+  zLevelMm: number; // relative to part top = 0 (negative downward)
+  xCenterMm: number;
+  yCenterMm: number;
+  widthMm: number;
+  lengthMm: number;
+  holeCount?: number;
+  holeDiaMm?: number;
+}
+
 export interface ParsedPartMesh {
   positions: Float32Array;
   normals: Float32Array;
   indices?: Uint32Array;
+  subMeshes?: PartSubMesh[];
   boundingBox: {
     min: [number, number, number];
     max: [number, number, number];
@@ -13,6 +33,7 @@ export interface ParsedPartMesh {
   };
   triangleCount: number;
   volumeCm3: number;
+  detectedFeatures?: DetectedCadFeature[];
 }
 
 function computeBoundsAndVolume(positions: Float32Array): {
@@ -428,4 +449,122 @@ export function parseDxf2DTool(dxfText: string): {
     estimatedDiameterMm,
     estimatedOalMm,
   };
+}
+
+/**
+ * Analyzes a parsed 3D CAD component mesh (from .STEP / .STL / .OBJ) to detect
+ * horizontal planar Z-terraces (top datum face + internal pocket floors) and outer contour.
+ */
+export function recognizeFeaturesFromPartMesh(
+  mesh: ParsedPartMesh
+): DetectedCadFeature[] {
+  const { partBounds, boundingBox, positions, indices } = mesh;
+  const features: DetectedCadFeature[] = [];
+
+  // Always include top face & outer contour
+  features.push({
+    type: 'top_face',
+    zLevelMm: 0,
+    xCenterMm: 0,
+    yCenterMm: 0,
+    widthMm: partBounds.lengthX,
+    lengthMm: partBounds.widthY,
+  });
+
+  // Scan upward-facing horizontal triangles along the shortest (thickness) axis
+  const spans = [
+    { idx: 0, len: boundingBox.max[0] - boundingBox.min[0] },
+    { idx: 1, len: boundingBox.max[1] - boundingBox.min[1] },
+    { idx: 2, len: boundingBox.max[2] - boundingBox.min[2] },
+  ].sort((a, b) => a.len - b.len);
+
+  const zAxis = spans[0].idx; // shortest span = thickness Z
+  const xAxis = spans[2].idx; // longest span = length X
+  const yAxis = spans[1].idx; // mid span = width Y
+  const zTopRaw = boundingBox.max[zAxis];
+  const zHeight = Math.max(1, spans[0].len);
+  const cxRaw = (boundingBox.min[xAxis] + boundingBox.max[xAxis]) / 2;
+  const cyRaw = (boundingBox.min[yAxis] + boundingBox.max[yAxis]) / 2;
+
+  const terraceBuckets = new Map<
+    number,
+    { areaSum: number; minX: number; maxX: number; minY: number; maxY: number }
+  >();
+
+  const triCount = indices
+    ? Math.floor(indices.length / 3)
+    : Math.floor(positions.length / 9);
+
+  for (let t = 0; t < triCount; t++) {
+    const i0 = indices ? indices[t * 3] * 3 : t * 9;
+    const i1 = indices ? indices[t * 3 + 1] * 3 : t * 9 + 3;
+    const i2 = indices ? indices[t * 3 + 2] * 3 : t * 9 + 6;
+
+    const p0 = [positions[i0], positions[i0 + 1], positions[i0 + 2]];
+    const p1 = [positions[i1], positions[i1 + 1], positions[i1 + 2]];
+    const p2 = [positions[i2], positions[i2 + 1], positions[i2 + 2]];
+
+    const ux = p1[0] - p0[0],
+      uy = p1[1] - p0[1],
+      uz = p1[2] - p0[2];
+    const vx = p2[0] - p0[0],
+      vy = p2[1] - p0[1],
+      vz = p2[2] - p0[2];
+    const cr = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
+    const area2 = Math.hypot(cr[0], cr[1], cr[2]);
+    if (area2 < 1e-3) continue;
+
+    const nz = Math.abs(cr[zAxis]) / area2;
+    if (nz > 0.94) {
+      const zAvg = (p0[zAxis] + p1[zAxis] + p2[zAxis]) / 3;
+      const depthFromTop = zTopRaw - zAvg;
+      if (depthFromTop > 0.8 && depthFromTop < zHeight - 0.8) {
+        const key = Math.round(depthFromTop * 2) / 2; // 0.5 mm buckets
+        const prev = terraceBuckets.get(key) ?? {
+          areaSum: 0,
+          minX: Infinity,
+          maxX: -Infinity,
+          minY: Infinity,
+          maxY: -Infinity,
+        };
+        prev.areaSum += area2 * 0.5;
+        for (const p of [p0, p1, p2]) {
+          const rx = p[xAxis] - cxRaw;
+          const ry = p[yAxis] - cyRaw;
+          if (rx < prev.minX) prev.minX = rx;
+          if (rx > prev.maxX) prev.maxX = rx;
+          if (ry < prev.minY) prev.minY = ry;
+          if (ry > prev.maxY) prev.maxY = ry;
+        }
+        terraceBuckets.set(key, prev);
+      }
+    }
+  }
+
+  const topTerraces = Array.from(terraceBuckets.entries())
+    .filter(([, b]) => b.areaSum > 25)
+    .sort((a, b) => b[1].areaSum - a[1].areaSum)
+    .slice(0, 3);
+
+  for (const [depth, b] of topTerraces) {
+    features.push({
+      type: 'pocket_floor',
+      zLevelMm: -Number(depth.toFixed(2)),
+      xCenterMm: Number(((b.minX + b.maxX) / 2).toFixed(1)),
+      yCenterMm: Number(((b.minY + b.maxY) / 2).toFixed(1)),
+      widthMm: Number(Math.max(8, b.maxX - b.minX).toFixed(1)),
+      lengthMm: Number(Math.max(8, b.maxY - b.minY).toFixed(1)),
+    });
+  }
+
+  features.push({
+    type: 'outer_contour',
+    zLevelMm: -Number(partBounds.heightZ.toFixed(2)),
+    xCenterMm: 0,
+    yCenterMm: 0,
+    widthMm: partBounds.lengthX,
+    lengthMm: partBounds.widthY,
+  });
+
+  return features;
 }

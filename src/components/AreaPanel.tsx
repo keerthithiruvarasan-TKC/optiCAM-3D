@@ -6,6 +6,7 @@ import {
   Copy,
   Layers,
   Plus,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import {
@@ -17,7 +18,7 @@ import {
   OperationSeq,
   ToolDefinition,
 } from '@/lib/cam/types';
-import { getCycleDisplayName } from '@/lib/cam/indomimProject';
+import { getCycleDisplayName } from '@/lib/cam/universalProject';
 
 interface AreaPanelProps {
   areas: MachiningArea[];
@@ -28,6 +29,7 @@ interface AreaPanelProps {
   onSelectArea: (id: string) => void;
   onUpdateArea: (area: MachiningArea) => void;
   onAddArea: () => void;
+  onAutoGenerateAreas: () => void;
   onDuplicateArea: (area: MachiningArea) => void;
   onDeleteArea: (id: string) => void;
 }
@@ -80,6 +82,7 @@ export function AreaPanel({
   onSelectArea,
   onUpdateArea,
   onAddArea,
+  onAutoGenerateAreas,
   onDuplicateArea,
   onDeleteArea,
 }: AreaPanelProps) {
@@ -92,20 +95,56 @@ export function AreaPanel({
   const opResultMap = new Map(operations.map((o) => [o.areaId, o]));
 
   return (
-    <div className="flex h-full flex-col gap-3 overflow-y-auto p-3">
-      {/* Header & Add Button */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-300">
-          <Layers className="h-3.5 w-3.5 text-cyan-400" />
-          <span>Machining Areas ({visibleAreas.length})</span>
+    <div className="flex h-full flex-col gap-2.5 overflow-y-auto p-3">
+      {/* Step Header */}
+      <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-2.5">
+        <div className="text-[11px] font-bold text-emerald-300 uppercase tracking-wider">
+          Step 4 · Machining Areas & Cycles
         </div>
-        <button
-          onClick={onAddArea}
-          className="flex items-center gap-1 rounded-lg bg-cyan-500/20 border border-cyan-500/40 px-2 py-1 text-[11px] font-semibold text-cyan-300 hover:bg-cyan-500/30 transition"
-        >
-          <Plus className="h-3.5 w-3.5" /> New Area
-        </button>
+        <p className="text-[10px] text-slate-300 mt-0.5">
+          Auto-generate areas from your component/STEP model, draw regions directly on the 3D solid, or add custom operations.
+        </p>
       </div>
+
+      {/* Header & Action Buttons */}
+      <div className="flex items-center justify-between gap-1.5">
+        <div className="flex items-center gap-1 text-xs font-bold text-slate-300">
+          <Layers className="h-3.5 w-3.5 text-cyan-400" />
+          <span>Areas ({visibleAreas.length})</span>
+        </div>
+        <div className="flex items-center gap-1">
+          <button
+            onClick={onAutoGenerateAreas}
+            className="flex items-center gap-1 rounded-lg bg-emerald-500/20 border border-emerald-500/40 px-2 py-1 text-[10px] font-bold text-emerald-300 hover:bg-emerald-500/30 transition"
+            title="Auto-detect and generate datum facing, pockets, contour & holes using your Step 3 tools"
+          >
+            <Sparkles className="h-3 w-3" /> Auto-Detect
+          </button>
+          <button
+            onClick={onAddArea}
+            className="flex items-center gap-1 rounded-lg bg-cyan-500/20 border border-cyan-500/40 px-2 py-1 text-[10px] font-semibold text-cyan-300 hover:bg-cyan-500/30 transition"
+          >
+            <Plus className="h-3 w-3" /> Add
+          </button>
+        </div>
+      </div>
+
+      {visibleAreas.length === 0 && (
+        <div className="rounded-xl border border-dashed border-slate-700 bg-slate-900/50 p-4 text-center space-y-2">
+          <div className="text-xs font-semibold text-slate-200">
+            No Machining Areas Defined Yet
+          </div>
+          <p className="text-[10px] text-slate-400">
+            Click <strong>Auto-Detect</strong> to generate machining features from your component, or use <strong>Draw Area</strong> on the 3D solid.
+          </p>
+          <button
+            onClick={onAutoGenerateAreas}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-emerald-500 to-cyan-500 px-3 py-1.5 text-[11px] font-bold text-slate-950"
+          >
+            <Sparkles className="h-3.5 w-3.5" /> Auto-Detect Features from 3D Component
+          </button>
+        </div>
+      )}
 
       {/* Area List */}
       <div className="flex flex-col gap-1 max-h-56 overflow-y-auto pr-0.5">

@@ -2,10 +2,19 @@
 
 import { extractProfileFromVertices, MeshProfileBin } from '@/lib/cam/stepParser';
 
+export interface OcctSubMesh {
+  name?: string;
+  color?: [number, number, number]; // RGB 0..1 from STEP STYLED_ITEM / COLOUR_RGB
+  positions: Float32Array;
+  normals?: Float32Array;
+  indices?: Uint32Array;
+}
+
 export interface OcctParsedMesh {
   positions: Float32Array;
   normals?: Float32Array;
   indices?: Uint32Array;
+  subMeshes?: OcctSubMesh[];
   bins: MeshProfileBin[];
   axis: 'X' | 'Y' | 'Z';
   boundingBox: {
@@ -14,19 +23,28 @@ export interface OcctParsedMesh {
   };
 }
 
+interface OcctRawMesh {
+  name?: string;
+  color?: [number, number, number];
+  attributes: {
+    position: { array: number[] | Float32Array };
+    normal?: { array: number[] | Float32Array };
+  };
+  index?: { array: number[] | Uint32Array };
+}
+
 interface OcctModule {
   ReadStepFile: (
     buffer: Uint8Array,
-    params: null
+    params: {
+      linearUnit?: string;
+      linearDeflectionType?: string;
+      linearDeflection?: number;
+      angularDeflection?: number;
+    } | null
   ) => {
     success: boolean;
-    meshes: Array<{
-      attributes: {
-        position: { array: number[] | Float32Array };
-        normal?: { array: number[] | Float32Array };
-      };
-      index?: { array: number[] | Uint32Array };
-    }>;
+    meshes: OcctRawMesh[];
   };
 }
 
@@ -42,7 +60,9 @@ async function loadOcct(): Promise<OcctModule | null> {
         | ((cfg?: { locateFile?: (p: string) => string }) => Promise<OcctModule>)
         | undefined;
 
-      const initFn = (fn: (cfg?: { locateFile?: (p: string) => string }) => Promise<OcctModule>) => {
+      const initFn = (
+        fn: (cfg?: { locateFile?: (p: string) => string }) => Promise<OcctModule>
+      ) => {
         fn({
           locateFile: (path: string) => {
             if (path.endsWith('.wasm')) return '/wasm/occt-import-js.wasm';
@@ -82,9 +102,9 @@ async function loadOcct(): Promise<OcctModule | null> {
 }
 
 /**
- * Attempts to tessellate an uploaded .step/.stp ArrayBuffer in the browser using OpenCASCADE WASM.
- * Returns null gracefully if WASM cannot parse or if the STEP file is a lightweight surface/curve export,
- * allowing the pure-TS server STEP parser to handle it seamlessly.
+ * Tessellates an uploaded .STEP / .STP B-Rep file in the browser using OpenCASCADE WASM
+ * with fine angular/linear deflection so curved fillets, bores, and helical flutes look crisp,
+ * preserving per-body/per-face RGB colors from the STEP file.
  */
 export async function parseStepBufferWithOcct(
   buffer: ArrayBuffer
@@ -93,18 +113,50 @@ export async function parseStepBufferWithOcct(
     const occt = await loadOcct();
     if (!occt) return null;
 
-    const result = occt.ReadStepFile(new Uint8Array(buffer), null);
+    const result = occt.ReadStepFile(new Uint8Array(buffer), {
+      linearUnit: 'millimeter',
+      linearDeflectionType: 'bounding_box_ratio',
+      linearDeflection: 0.0015,
+      angularDeflection: 0.25,
+    });
     if (!result || !result.success || !result.meshes || result.meshes.length === 0) {
       return null;
     }
 
-    // Merge all meshes into a single Float32Array for profile & Three.js rendering
     let totalFloats = 0;
     let totalIndices = 0;
+    const subMeshes: OcctSubMesh[] = [];
+
     for (const m of result.meshes) {
-      totalFloats += m.attributes.position.array.length;
+      const posLen = m.attributes.position.array.length;
+      if (posLen === 0) continue;
+      totalFloats += posLen;
       if (m.index) totalIndices += m.index.array.length;
+
+      const subPos =
+        m.attributes.position.array instanceof Float32Array
+          ? m.attributes.position.array
+          : new Float32Array(m.attributes.position.array);
+      const subNorm = m.attributes.normal?.array
+        ? m.attributes.normal.array instanceof Float32Array
+          ? m.attributes.normal.array
+          : new Float32Array(m.attributes.normal.array)
+        : undefined;
+      const subIdx = m.index?.array
+        ? m.index.array instanceof Uint32Array
+          ? m.index.array
+          : new Uint32Array(m.index.array)
+        : undefined;
+
+      subMeshes.push({
+        name: m.name,
+        color: m.color,
+        positions: subPos,
+        normals: subNorm,
+        indices: subIdx,
+      });
     }
+
     if (totalFloats === 0) return null;
 
     const positions = new Float32Array(totalFloats);
@@ -115,20 +167,19 @@ export async function parseStepBufferWithOcct(
     let iOffset = 0;
     let vertexBase = 0;
 
-    for (const m of result.meshes) {
-      const posArr = m.attributes.position.array;
-      positions.set(posArr, vOffset);
-      if (m.attributes.normal?.array && m.attributes.normal.array.length === posArr.length) {
-        normals.set(m.attributes.normal.array, vOffset);
+    for (const sm of subMeshes) {
+      positions.set(sm.positions, vOffset);
+      if (sm.normals && sm.normals.length === sm.positions.length) {
+        normals.set(sm.normals, vOffset);
       }
-      if (indices && m.index?.array) {
-        for (let k = 0; k < m.index.array.length; k++) {
-          indices[iOffset + k] = m.index.array[k] + vertexBase;
+      if (indices && sm.indices) {
+        for (let k = 0; k < sm.indices.length; k++) {
+          indices[iOffset + k] = sm.indices[k] + vertexBase;
         }
-        iOffset += m.index.array.length;
+        iOffset += sm.indices.length;
       }
-      vOffset += posArr.length;
-      vertexBase += posArr.length / 3;
+      vOffset += sm.positions.length;
+      vertexBase += sm.positions.length / 3;
     }
 
     const extracted = extractProfileFromVertices(positions, 64);
@@ -138,6 +189,7 @@ export async function parseStepBufferWithOcct(
       positions,
       normals,
       indices,
+      subMeshes,
       bins: extracted.bins,
       axis: extracted.axis,
       boundingBox: extracted.boundingBox,

@@ -3,7 +3,7 @@
 import React from 'react';
 import { Clock, Cpu } from 'lucide-react';
 import { MachineSpec, SetupSummary } from '@/lib/cam/types';
-import { getCycleDisplayName } from '@/lib/cam/indomimProject';
+import { getCycleDisplayName } from '@/lib/cam/universalProject';
 
 interface CycleTimePanelProps {
   summary: SetupSummary;

@@ -56,7 +56,7 @@ export async function POST(req: NextRequest) {
 
     if (body.format === 'gcode') {
       const gcode = generateGCodeProgram(
-        body.partNumber || 'INTMZZ0184',
+        body.partNumber || 'PART-001',
         material,
         body.machine,
         summary,

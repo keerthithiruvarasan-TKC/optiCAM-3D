@@ -13,7 +13,7 @@ import {
   Sparkles,
   UserCheck,
 } from 'lucide-react';
-import { getCycleDisplayName } from '@/lib/cam/indomimProject';
+import { getCycleDisplayName } from '@/lib/cam/universalProject';
 import {
   AiStrategyResponse,
   AiTierMode,

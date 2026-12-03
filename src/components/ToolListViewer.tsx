@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
   Calculator,
   Download,
@@ -114,7 +115,13 @@ export function ToolListViewer({
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(container.clientWidth, container.clientHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.1;
     container.appendChild(renderer.domElement);
+
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    scene.environment = envTex;
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
@@ -160,6 +167,8 @@ export function ToolListViewer({
       cancelAnimationFrame(raf);
       ro.disconnect();
       controls.dispose();
+      envTex.dispose();
+      pmrem.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
@@ -179,7 +188,7 @@ export function ToolListViewer({
       diameterMm: 8,
       overallLengthMm: 63,
       flutes: 4,
-      grade: 'Tungaloy AH725 (PVD AlTiN)',
+      grade: 'PVD AlTiN Carbide',
     });
     const base: Omit<ToolDefinition, 'profile'> = {
       id: `manual-${Date.now().toString(36)}`,
@@ -194,8 +203,8 @@ export function ToolListViewer({
       overallLengthMm: 63,
       flutes: 4,
       leadAngleDeg: 90,
-      holder: 'TENDO P HSK A63 D12X85',
-      grade: 'Tungaloy AH725 (PVD AlTiN)',
+      holder: 'HSK-A63 Hydraulic Chuck D12',
+      grade: 'PVD AlTiN Carbide',
       toolCostINR: est.toolCostINR,
       costMode: 'assumed',
       edgesPerTool: est.edgesPerTool,
@@ -968,9 +977,7 @@ export function ToolListViewer({
                     onClick={() => filePdfRef.current?.click()}
                     className="cursor-pointer rounded-xl border-2 border-dashed border-slate-800 bg-slate-950/60 p-8 text-center text-xs text-slate-400 hover:border-cyan-500/50"
                   >
-                    Click to attach a PDF catalog datasheet or custom form-tool drawing (e.g.,{' '}
-                    <span className="text-slate-200">Ø0.5045_FORMTOOL</span> or{' '}
-                    <span className="text-slate-200">Ø4_BACKCHAMFER</span>) and view or AI-extract its dimensions.
+                    Click to attach a PDF catalog datasheet or custom form-tool drawing and view or AI-extract its dimensions.
                   </div>
                 )}
               </div>

@@ -184,7 +184,7 @@ export async function POST(req: NextRequest) {
       }
 
       parts.push({
-        text: `You are a Principal CNC CAM & Tooling Applications Engineer (Tungaloy / Sandvik / Siemens 840D / Fanuc / Heidenhain specialist).
+        text: `You are a Principal CNC CAM & Tooling Applications Engineer (Siemens 840D / Fanuc / Heidenhain / Multi-Axis Milling specialist).
 Context:
 - Part: ${body.partNumber || 'Custom Component'}
 - Material: ${material.name} (${material.hardnessHRC} HRC, kc1.1=${material.kc1_1} N/mm²)

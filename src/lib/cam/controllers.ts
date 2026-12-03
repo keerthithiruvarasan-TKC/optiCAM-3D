@@ -352,7 +352,7 @@ export function generateControllerNcProgram(params: {
   // ==================== FANUC / HAAS / MAZAK / MITSUBISHI ISO G-CODE ====================
   const lines: string[] = [
     '%',
-    `O0184 (${partNumber.toUpperCase()} - ${ctrl.name.toUpperCase()})`,
+    `O1001 (${partNumber.toUpperCase()} - ${ctrl.name.toUpperCase()})`,
     `(MATERIAL: ${material.name.toUpperCase()} | MACHINE: ${machine.name.toUpperCase()})`,
     `(STOCK: ${(stock.form ?? 'rectangular_block').toUpperCase()} ${stock.lengthX}X${stock.widthY}X${stock.thicknessZ}MM | COND: ${(stock.inputCondition ?? 'annealed_cold_drawn').toUpperCase()})`,
     `(CLAMPS: ${activeClamps.length} ACTIVE | EST CYCLE/PART: ${summary.effectivePartCycleTimeSec.toFixed(1)}S | COST: INR ${summary.totalCostPerPartINR.toFixed(2)})`,

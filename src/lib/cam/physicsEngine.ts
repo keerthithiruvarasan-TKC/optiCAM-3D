@@ -132,7 +132,7 @@ export function evaluateOperation(
 
   let fzCommand = area.params.fz;
   let feedMmMin = rpm * flutes * fzCommand;
-  if (tool.overrideFeed && area.cycle === 'high_feed' && tool.id.includes('op30-t1')) {
+  if (tool.overrideFeed && area.cycle === 'high_feed') {
     feedMmMin = tool.overrideFeed;
     fzCommand = feedMmMin / (rpm * flutes);
   }

@@ -3,6 +3,7 @@
 import React from 'react';
 import {
   AlertOctagon,
+  ArrowRight,
   CheckCircle2,
   Lock,
   Plus,
@@ -15,114 +16,210 @@ import {
   ClampingZone,
   OperationSeq,
   StockDimensions,
-  StockForm,
 } from '@/lib/cam/types';
 
 interface ClampingPanelProps {
   stock: StockDimensions;
-  onUpdateStock: (s: StockDimensions) => void;
   clampingZones: ClampingZone[];
   selectedClampId: string | null;
   onSelectClamp: (id: string) => void;
   onUpdateClamp: (c: ClampingZone) => void;
+  onReplaceAllClamps: (clamps: ClampingZone[]) => void;
   onAddClamp: () => void;
   onDeleteClamp: (id: string) => void;
   drawClampMode: boolean;
   onToggleDrawClampMode: () => void;
   clampCollisionCount: number;
+  onNextStep: () => void;
 }
 
 export function ClampingPanel({
   stock,
-  onUpdateStock,
   clampingZones,
   selectedClampId,
   onSelectClamp,
   onUpdateClamp,
+  onReplaceAllClamps,
   onAddClamp,
   onDeleteClamp,
   drawClampMode,
   onToggleDrawClampMode,
   clampCollisionCount,
+  onNextStep,
 }: ClampingPanelProps) {
   const selected =
     clampingZones.find((c) => c.id === selectedClampId) ?? clampingZones[0] ?? null;
 
-  return (
-    <div className="flex h-full flex-col gap-3 overflow-y-auto p-3">
-      {/* Stock Blank Condition Quick Editor */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5 space-y-2">
-        <div className="text-[10px] font-bold uppercase tracking-wider text-cyan-400">
-          Raw Blank Form & Dimensions
-        </div>
-        <div className="grid grid-cols-2 gap-1.5 text-[10px]">
-          <select
-            value={stock.form ?? 'rectangular_block'}
-            onChange={(e) =>
-              onUpdateStock({ ...stock, form: e.target.value as StockForm })
-            }
-            className="col-span-2 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-100 font-semibold"
-          >
-            <option value="rectangular_block">Rectangular Block / Billet</option>
-            <option value="cylindrical_rod">Cylindrical Rod / Round Bar</option>
-            <option value="hollow_tube">Hollow Tube / Pipe</option>
-            <option value="near_net_mim_casting">MIM / Cast Near-Net Blank</option>
-            <option value="plate_sheet">Ground Plate / Sheet</option>
-          </select>
+  const applyPresetFixture = (type: ClampingType) => {
+    const lx = stock.lengthX;
+    const wy = stock.widthY;
+    const tz = stock.thicknessZ;
 
-          <label className="text-slate-400 font-mono">
-            Len X
-            <input
-              type="number"
-              value={stock.lengthX}
-              onChange={(e) =>
-                onUpdateStock({ ...stock, lengthX: Math.max(5, Number(e.target.value)) })
-              }
-              className="mt-0.5 w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100"
-            />
-          </label>
-          <label className="text-slate-400 font-mono">
-            {stock.form === 'cylindrical_rod' || stock.form === 'hollow_tube'
-              ? 'Bar OD Ø'
-              : 'Width Y'}
-            <input
-              type="number"
-              value={
-                stock.form === 'cylindrical_rod' || stock.form === 'hollow_tube'
-                  ? (stock.outerDiameterMm ?? stock.widthY)
-                  : stock.widthY
-              }
-              onChange={(e) => {
-                const v = Math.max(5, Number(e.target.value));
-                onUpdateStock({
-                  ...stock,
-                  widthY: v,
-                  outerDiameterMm:
-                    stock.form === 'cylindrical_rod' || stock.form === 'hollow_tube'
-                      ? v
-                      : stock.outerDiameterMm,
-                  thicknessZ:
-                    stock.form === 'cylindrical_rod' || stock.form === 'hollow_tube'
-                      ? v
-                      : stock.thicknessZ,
-                });
-              }}
-              className="mt-0.5 w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100"
-            />
-          </label>
+    if (type === 'hydraulic_vise') {
+      onReplaceAllClamps([
+        {
+          id: 'clamp-vise-neg-y',
+          name: 'Precision Vise Fixed Jaw (-Y)',
+          opSeq: 'ALL',
+          clampType: 'hydraulic_vise',
+          x: 0,
+          y: -(wy / 2 + 6),
+          zTop: -(tz - 5),
+          zBottom: -(tz + 15),
+          width: Math.max(20, Math.round(lx * 0.92)),
+          length: 14,
+          clampingForceKn: 25,
+          rigidity: 'high',
+          keepOutMarginMm: 1.5,
+          enabled: true,
+        },
+        {
+          id: 'clamp-vise-pos-y',
+          name: 'Precision Vise Movable Jaw (+Y)',
+          opSeq: 'ALL',
+          clampType: 'hydraulic_vise',
+          x: 0,
+          y: wy / 2 + 6,
+          zTop: -(tz - 5),
+          zBottom: -(tz + 15),
+          width: Math.max(20, Math.round(lx * 0.92)),
+          length: 14,
+          clampingForceKn: 25,
+          rigidity: 'high',
+          keepOutMarginMm: 1.5,
+          enabled: true,
+        },
+      ]);
+    } else if (type === 'toe_clamp') {
+      onReplaceAllClamps([
+        {
+          id: 'clamp-toe-left',
+          name: 'Left Top Strap Clamp (-X)',
+          opSeq: 'ALL',
+          clampType: 'toe_clamp',
+          x: -lx / 2 + 7,
+          y: 0,
+          zTop: 10,
+          zBottom: -2,
+          width: 16,
+          length: Math.min(28, Math.round(wy * 0.4)),
+          clampingForceKn: 18,
+          rigidity: 'medium',
+          keepOutMarginMm: 2.5,
+          enabled: true,
+        },
+        {
+          id: 'clamp-toe-right',
+          name: 'Right Top Strap Clamp (+X)',
+          opSeq: 'ALL',
+          clampType: 'toe_clamp',
+          x: lx / 2 - 7,
+          y: 0,
+          zTop: 10,
+          zBottom: -2,
+          width: 16,
+          length: Math.min(28, Math.round(wy * 0.4)),
+          clampingForceKn: 18,
+          rigidity: 'medium',
+          keepOutMarginMm: 2.5,
+          enabled: true,
+        },
+      ]);
+    } else if (type === 'three_jaw_chuck') {
+      onReplaceAllClamps([
+        {
+          id: 'clamp-chuck-3jaw',
+          name: '3-Jaw Chuck / Collet Grip (-X)',
+          opSeq: 'ALL',
+          clampType: 'three_jaw_chuck',
+          x: -lx / 2 - 8,
+          y: 0,
+          zTop: 2,
+          zBottom: -tz - 2,
+          width: 24,
+          length: wy + 12,
+          clampingForceKn: 32,
+          rigidity: 'high',
+          keepOutMarginMm: 3.0,
+          enabled: true,
+        },
+      ]);
+    } else {
+      onReplaceAllClamps([
+        {
+          id: 'clamp-zero-point',
+          name: '4× Zero-Point Pull-Stud Pallet',
+          opSeq: 'ALL',
+          clampType: 'zero_point_pallet',
+          x: 0,
+          y: 0,
+          zTop: -tz - 0.5,
+          zBottom: -tz - 16,
+          width: Math.round(lx * 0.8),
+          length: Math.round(wy * 0.8),
+          clampingForceKn: 38,
+          rigidity: 'high',
+          keepOutMarginMm: 1.0,
+          enabled: true,
+        },
+      ]);
+    }
+  };
+
+  return (
+    <div className="flex h-full flex-col gap-2.5 overflow-y-auto p-3">
+      {/* Step Header */}
+      <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5">
+        <div className="text-[11px] font-bold text-amber-300 uppercase tracking-wider">
+          Step 2 · Clamping & Workholding Areas
         </div>
+        <p className="text-[10px] text-slate-300 mt-0.5">
+          Select how the component is held or drag custom strap clamps directly on the 3D CAD solid.
+        </p>
       </div>
 
-      {/* Collision Status Banner */}
+      {/* Quick 3D Workholding Presets */}
+      <div className="grid grid-cols-2 gap-1.5">
+        <button
+          onClick={() => applyPresetFixture('hydraulic_vise')}
+          className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-left text-[10px] hover:border-amber-400 transition"
+        >
+          <div className="font-bold text-slate-100">Precision Vise Jaws</div>
+          <div className="text-[9px] text-slate-400">±Y hardened side jaws</div>
+        </button>
+        <button
+          onClick={() => applyPresetFixture('toe_clamp')}
+          className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-left text-[10px] hover:border-amber-400 transition"
+        >
+          <div className="font-bold text-slate-100">Top Strap / Toe Clamps</div>
+          <div className="text-[9px] text-slate-400">±X red keep-out straps</div>
+        </button>
+        <button
+          onClick={() => applyPresetFixture('three_jaw_chuck')}
+          className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-left text-[10px] hover:border-amber-400 transition"
+        >
+          <div className="font-bold text-slate-100">3-Jaw Chuck (Rods)</div>
+          <div className="text-[9px] text-slate-400">Radial grip for bars/tubes</div>
+        </button>
+        <button
+          onClick={() => applyPresetFixture('zero_point_pallet')}
+          className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-left text-[10px] hover:border-amber-400 transition"
+        >
+          <div className="font-bold text-slate-100">4× Zero-Point Pallet</div>
+          <div className="text-[9px] text-slate-400">5-side full top access</div>
+        </button>
+      </div>
+
+      {/* Collision Status */}
       {clampCollisionCount > 0 ? (
-        <div className="flex items-center gap-2 rounded-lg border border-rose-500/50 bg-rose-500/15 px-2.5 py-2 text-[11px] font-semibold text-rose-200">
-          <AlertOctagon className="h-4 w-4 shrink-0 text-rose-400" />
-          <span>{clampCollisionCount} Toolpath-Clamp Collision(s)! Relocate clamp or edit area.</span>
+        <div className="flex items-center gap-2 rounded-lg border border-rose-500/50 bg-rose-500/15 px-2.5 py-1.5 text-[10px] font-semibold text-rose-200">
+          <AlertOctagon className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+          <span>{clampCollisionCount} Toolpath-Clamp Collision(s)! Relocate clamp.</span>
         </div>
       ) : (
         <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[10px] text-emerald-200">
           <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-          <span>All toolpaths clear clamping keep-out zones.</span>
+          <span>Workholding keep-out clearance verified.</span>
         </div>
       )}
 
@@ -130,7 +227,7 @@ export function ClampingPanel({
       <div className="flex items-center justify-between gap-1">
         <span className="flex items-center gap-1 text-xs font-bold text-slate-200">
           <Lock className="h-3.5 w-3.5 text-amber-400" />
-          Clamps ({clampingZones.length})
+          Clamping Zones ({clampingZones.length})
         </span>
         <div className="flex items-center gap-1">
           <button
@@ -140,10 +237,9 @@ export function ClampingPanel({
                 ? 'border-amber-400 bg-amber-500 text-slate-950 animate-pulse'
                 : 'border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
             }`}
-            title="Click and drag on 3D stock to place a clamp keep-out zone"
           >
             <SquareMousePointer className="h-3 w-3" />
-            {drawClampMode ? 'Drag Clamp...' : 'Draw 3D'}
+            {drawClampMode ? 'Drag on 3D...' : 'Draw 3D'}
           </button>
           <button
             onClick={onAddClamp}
@@ -155,7 +251,7 @@ export function ClampingPanel({
       </div>
 
       {/* Clamp List */}
-      <div className="flex flex-col gap-1 max-h-40 overflow-y-auto">
+      <div className="flex flex-col gap-1 max-h-32 overflow-y-auto">
         {clampingZones.map((cl) => (
           <div
             key={cl.id}
@@ -191,7 +287,7 @@ export function ClampingPanel({
         <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5 space-y-2 text-[10px]">
           <div className="flex items-center justify-between border-b border-slate-800 pb-1">
             <span className="font-bold text-amber-300 truncate max-w-[190px]">
-              Edit Clamp: {selected.name}
+              Edit: {selected.name}
             </span>
             <button
               onClick={() => onDeleteClamp(selected.id)}
@@ -298,59 +394,34 @@ export function ClampingPanel({
               />
             </label>
             <label className="text-slate-400">
-              Margin (mm)
-              <input
-                type="number"
-                min={0}
-                step={0.5}
-                value={selected.keepOutMarginMm}
-                onChange={(e) =>
-                  onUpdateClamp({
-                    ...selected,
-                    keepOutMarginMm: Math.max(0, Number(e.target.value)),
-                  })
-                }
-                className="mt-0.5 w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-amber-300"
-              />
-            </label>
-            <label className="text-slate-400">
-              Z Top
-              <input
-                type="number"
-                value={selected.zTop}
-                onChange={(e) => onUpdateClamp({ ...selected, zTop: Number(e.target.value) })}
-                className="mt-0.5 w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100"
-              />
-            </label>
-            <label className="text-slate-400">
-              Z Bottom
-              <input
-                type="number"
-                value={selected.zBottom}
-                onChange={(e) =>
-                  onUpdateClamp({ ...selected, zBottom: Number(e.target.value) })
-                }
-                className="mt-0.5 w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100"
-              />
-            </label>
-            <label className="text-slate-400">
-              Force (kN)
-              <input
-                type="number"
-                min={1}
-                value={selected.clampingForceKn}
-                onChange={(e) =>
-                  onUpdateClamp({
-                    ...selected,
-                    clampingForceKn: Math.max(1, Number(e.target.value)),
-                  })
-                }
-                className="mt-0.5 w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100"
-              />
+              Z Top / Bot
+              <div className="flex gap-1 mt-0.5">
+                <input
+                  type="number"
+                  value={selected.zTop}
+                  onChange={(e) => onUpdateClamp({ ...selected, zTop: Number(e.target.value) })}
+                  className="w-1/2 rounded border border-slate-700 bg-slate-950 px-1 py-1 text-slate-100"
+                />
+                <input
+                  type="number"
+                  value={selected.zBottom}
+                  onChange={(e) => onUpdateClamp({ ...selected, zBottom: Number(e.target.value) })}
+                  className="w-1/2 rounded border border-slate-700 bg-slate-950 px-1 py-1 text-slate-100"
+                />
+              </div>
             </label>
           </div>
         </div>
       )}
+
+      {/* Next Step CTA */}
+      <button
+        onClick={onNextStep}
+        className="mt-auto flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-cyan-500 py-2.5 text-xs font-bold text-slate-950 shadow-lg hover:brightness-110 transition"
+      >
+        <span>Next: ③ Tool List & 3D STEP Tools</span>
+        <ArrowRight className="h-4 w-4" />
+      </button>
     </div>
   );
 }

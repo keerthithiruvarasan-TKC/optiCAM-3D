@@ -157,7 +157,7 @@ export function generateToolStepContent(tool: ToolDefinition): string {
     'ISO-10303-21;',
     'HEADER;',
     `FILE_DESCRIPTION(('OptiCAM 3D Cutting Tool B-Rep Model - ${safeName}'),'2;1');`,
-    `FILE_NAME('${safeName.replace(/\s+/g, '_')}.step','${nowIso}',('OptiCAM 3D'),('IndoMIM Project'),'OptiCAM STEP Exporter','OptiCAM 3D','');`,
+    `FILE_NAME('${safeName.replace(/\s+/g, '_')}.step','${nowIso}',('OptiCAM 3D'),('OptiCAM 3D'),'OptiCAM STEP Exporter','OptiCAM 3D','');`,
     "FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));",
     'ENDSEC;',
     'DATA;',

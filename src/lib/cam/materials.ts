@@ -112,7 +112,7 @@ export const MATERIALS: MaterialSpec[] = [
   },
   {
     id: 'ss-304',
-    name: 'SS 304 Austenitic (Drawing Reference)',
+    name: 'SS 304 Austenitic Stainless Steel',
     isoGroup: 'M',
     hardnessHRC: 20,
     tensileMPa: 620,
@@ -162,7 +162,7 @@ export const MATERIALS: MaterialSpec[] = [
       chipbreak_drill: 0.115,
       rigid_tap: 0.5,
     },
-    notes: 'Original drawing material reference (INTMZZ0184). High work-hardening tendency.',
+    notes: 'Austenitic 18-8 stainless steel with high work-hardening tendency; maintain positive chip load.',
   },
   {
     id: 'ss-316l',

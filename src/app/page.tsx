@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Box,
   Clock,
   DollarSign,
   Flame,
@@ -15,7 +16,6 @@ import {
 import { AreaPanel } from '@/components/AreaPanel';
 import { CamViewport3D, ViewportDrawMode } from '@/components/CamViewport3D';
 import { ClampingPanel } from '@/components/ClampingPanel';
-import { ComponentWizardModal } from '@/components/ComponentWizardModal';
 import { ControllerOutputViewer } from '@/components/ControllerOutputViewer';
 import { CycleTimePanel } from '@/components/CycleTimePanel';
 import { ExportModal } from '@/components/ExportModal';
@@ -23,14 +23,15 @@ import { GeminiStrategistViewer } from '@/components/GeminiStrategistViewer';
 import { HeaderBar, WorkspaceMainView } from '@/components/HeaderBar';
 import { MachineModal } from '@/components/MachineModal';
 import { OptimizerPanel } from '@/components/OptimizerPanel';
+import { Step1ComponentPanel } from '@/components/Step1ComponentPanel';
+import { Step3ToolsPanel } from '@/components/Step3ToolsPanel';
 import { TelemetryPanel } from '@/components/TelemetryPanel';
 import { ToolListViewer } from '@/components/ToolListViewer';
-import { ToolPanel } from '@/components/ToolPanel';
 import { ParsedPartMesh } from '@/lib/cam/cadParsers';
-import { createInitialIndomimProject } from '@/lib/cam/indomimProject';
 import { MACHINE_PRESETS } from '@/lib/cam/machines';
 import { getMaterialById, MATERIALS } from '@/lib/cam/materials';
 import { evaluateSetup } from '@/lib/cam/physicsEngine';
+import { createUniversalBlankProject } from '@/lib/cam/universalProject';
 import {
   AiStrategyResponse,
   AiUserSession,
@@ -46,20 +47,23 @@ import { OcctParsedMesh } from '@/lib/client/occtLoader';
 
 const AI_STORAGE_KEY = 'opticam_ai_session_v1';
 
+type WorkflowStep = 1 | 2 | 3 | 4;
+
 export default function OptiCamWorkspacePage() {
   const [project, setProject] = useState<ProjectState>(() =>
-    createInitialIndomimProject()
+    createUniversalBlankProject()
   );
   const [partMesh, setPartMesh] = useState<ParsedPartMesh | null>(null);
   const [activeView, setActiveView] = useState<WorkspaceMainView>('studio');
 
-  const [activeOp, setActiveOp] = useState<OperationSeq | 'ALL'>('OP30');
-  const [leftTab, setLeftTab] = useState<'areas' | 'clamps' | 'tools'>('areas');
+  // Guided Sequential 1 -> 2 -> 3 -> 4 CAD/CAM Pipeline
+  const [workflowStep, setWorkflowStep] = useState<WorkflowStep>(1);
+  const [activeOp, setActiveOp] = useState<OperationSeq | 'ALL'>('ALL');
   const [rightTab, setRightTab] = useState<'telemetry' | 'cycle' | 'optimize'>('telemetry');
 
-  const [selectedAreaId, setSelectedAreaId] = useState<string | null>('op30-a1');
-  const [selectedClampId, setSelectedClampId] = useState<string | null>('clamp-vise-front');
-  const [selectedToolId, setSelectedToolId] = useState<string>('op30-t1');
+  const [selectedAreaId, setSelectedAreaId] = useState<string | null>(null);
+  const [selectedClampId, setSelectedClampId] = useState<string | null>('clamp-vise-neg-y');
+  const [selectedToolId, setSelectedToolId] = useState<string>('std-t01-hfm25');
   const [stepMeshes, setStepMeshes] = useState<Record<string, OcctParsedMesh>>({});
 
   const [aiSession, setAiSession] = useState<AiUserSession>({
@@ -70,13 +74,11 @@ export default function OptiCamWorkspacePage() {
     preferredModel: 'gemini-2.5-flash',
   });
 
-  // Restore saved browser AI session if present
   useEffect(() => {
     try {
       const raw = localStorage.getItem(AI_STORAGE_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw) as AiUserSession;
-        setAiSession(parsed);
+        setAiSession(JSON.parse(raw) as AiUserSession);
       }
     } catch {
       // ignore storage errors
@@ -93,14 +95,14 @@ export default function OptiCamWorkspacePage() {
   };
 
   const [summary, setSummary] = useState<SetupSummary>(() => {
-    const p = createInitialIndomimProject();
+    const p = createUniversalBlankProject();
     return evaluateSetup(
       p.areas,
       p.tools,
       getMaterialById(p.materialId),
       p.machine,
       p.economics,
-      'OP30',
+      'ALL',
       { stock: p.stock, clampingZones: p.clampingZones }
     );
   });
@@ -112,18 +114,16 @@ export default function OptiCamWorkspacePage() {
   const [serverlessOk, setServerlessOk] = useState(true);
   const [drawMode, setDrawMode] = useState<ViewportDrawMode>('none');
 
-  const [wizardOpen, setWizardOpen] = useState(false);
   const [machineModalOpen, setMachineModalOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
 
-  // Dynamically compute OP tabs present in project
   const availableOps = useMemo<(OperationSeq | 'ALL')[]>(() => {
     const set = new Set<OperationSeq>();
     for (const a of project.areas) set.add(a.opSeq);
     if (set.size === 0) set.add('OP10');
-    const ordered: OperationSeq[] = ['OP10', 'OP20', 'OP30', 'OP40', 'OP50', 'OP60'].filter(
-      (op) => set.has(op as OperationSeq)
-    ) as OperationSeq[];
+    const ordered: OperationSeq[] = (
+      ['OP10', 'OP20', 'OP30', 'OP40', 'OP50', 'OP60'] as OperationSeq[]
+    ).filter((op) => set.has(op));
     return [...ordered, 'ALL'];
   }, [project.areas]);
 
@@ -218,7 +218,6 @@ export default function OptiCamWorkspacePage() {
   };
 
   const handleDeleteTool = (id: string) => {
-    if (project.tools.length <= 1) return;
     setProject((prev) => ({
       ...prev,
       tools: prev.tools.filter((t) => t.id !== id),
@@ -233,6 +232,197 @@ export default function OptiCamWorkspacePage() {
     }));
   };
 
+  const handleAutoGenerateAreas = () => {
+    if (project.tools.length === 0) {
+      setWorkflowStep(3);
+      return;
+    }
+    const mat = getMaterialById(project.materialId);
+    const faceTool =
+      project.tools.find((t) => t.category === 'high_feed' || t.category === 'face_mill') ??
+      project.tools[0];
+    const roughTool =
+      project.tools.find((t) => t.category === 'bullnose' || t.category === 'endmill') ??
+      project.tools[0];
+    const finishTool =
+      project.tools.find((t) => t.category === 'endmill' && t.diameterMm <= 8) ??
+      roughTool;
+    const drillTool =
+      project.tools.find((t) => t.category === 'drill') ?? project.tools[0];
+
+    const lx = project.stock.lengthX;
+    const wy = project.stock.widthY;
+    const tz = project.stock.thicknessZ;
+    const form = project.stock.form ?? 'rectangular_block';
+
+    // Check if top strap clamps sit on +-X ends so facing clears them automatically
+    const hasTopToeClamps = (project.clampingZones ?? []).some(
+      (c) => c.enabled && c.clampType === 'toe_clamp'
+    );
+    const faceW = hasTopToeClamps ? Math.max(24, lx - 44) : lx;
+    const faceDepth =
+      form === 'near_net_mim_casting' ? project.stock.skinAllowanceMm ?? 0.8 : 1.5;
+
+    const generated: MachiningArea[] = [
+      {
+        id: `auto-face-${Date.now().toString(36)}`,
+        opSeq: 'OP10',
+        name: 'OP10-01 Datum Top Face Milling',
+        featureType: 'face',
+        shape: 'rectangle',
+        x: 0,
+        y: 0,
+        width: Number(faceW.toFixed(1)),
+        length: Number(wy.toFixed(1)),
+        zTop: 0,
+        zBottom: -faceDepth,
+        cornerRadiusMm: 0,
+        targetRaUm: 1.2,
+        toleranceMm: 0.04,
+        assignedToolId: faceTool.id,
+        cycle: faceTool.category === 'high_feed' ? 'high_feed' : 'face_mill_zig',
+        params: {
+          vc: mat.recommendedVc.high_feed,
+          fz: Number((mat.defaultHm.high_feed * 1.45).toFixed(4)),
+          ae: Number((faceTool.diameterMm * 0.65).toFixed(2)),
+          ap: Number(Math.min(faceDepth, 0.55).toFixed(2)),
+          coolantPressureBar: 35,
+        },
+        enabled: true,
+      },
+    ];
+
+    // Use real detected pocket terraces from uploaded 3D .STEP/.STL mesh if present!
+    const detectedPockets = (partMesh?.detectedFeatures ?? []).filter(
+      (f) => f.type === 'pocket_floor'
+    );
+
+    if (detectedPockets.length > 0) {
+      detectedPockets.forEach((p, idx) => {
+        const zBot = Math.min(-faceDepth - 1, p.zLevelMm - faceDepth);
+        generated.push({
+          id: `auto-step-pocket-${idx}-${Date.now().toString(36)}`,
+          opSeq: 'OP10',
+          name: `OP10-0${idx + 2} Detected 3D STEP Cavity (${p.widthMm}×${p.lengthMm})`,
+          featureType: 'pocket',
+          shape: 'rectangle',
+          x: p.xCenterMm,
+          y: p.yCenterMm,
+          width: p.widthMm,
+          length: p.lengthMm,
+          zTop: -faceDepth,
+          zBottom: Number(zBot.toFixed(2)),
+          cornerRadiusMm: 4,
+          targetRaUm: 1.2,
+          toleranceMm: 0.03,
+          assignedToolId: roughTool.id,
+          cycle: 'trochoidal_hem',
+          params: {
+            vc: mat.recommendedVc.trochoidal_hem,
+            fz: Number((mat.defaultHm.trochoidal_hem * 1.65).toFixed(4)),
+            ae: Number((roughTool.diameterMm * 0.1).toFixed(2)),
+            ap: Number(Math.min(Math.abs(zBot + faceDepth), roughTool.diameterMm * 1.3).toFixed(2)),
+            coolantPressureBar: 40,
+          },
+          enabled: true,
+        });
+      });
+    } else {
+      const pDepth = Number((faceDepth + Math.min(10, tz * 0.42)).toFixed(2));
+      generated.push({
+        id: `auto-pocket-${Date.now().toString(36)}`,
+        opSeq: 'OP10',
+        name: 'OP10-02 Primary Internal Pocket (Trochoidal HEM)',
+        featureType: 'pocket',
+        shape: form === 'cylindrical_rod' || form === 'hollow_tube' ? 'circle' : 'stadium',
+        x: 0,
+        y: 0,
+        width: Number((lx * 0.56).toFixed(1)),
+        length: Number((wy * 0.54).toFixed(1)),
+        zTop: -faceDepth,
+        zBottom: -pDepth,
+        cornerRadiusMm: 6,
+        islandAreaRatio: 0.15,
+        targetRaUm: 1.2,
+        toleranceMm: 0.03,
+        assignedToolId: roughTool.id,
+        cycle: 'trochoidal_hem',
+        params: {
+          vc: mat.recommendedVc.trochoidal_hem,
+          fz: Number((mat.defaultHm.trochoidal_hem * 1.65).toFixed(4)),
+          ae: Number((roughTool.diameterMm * 0.1).toFixed(2)),
+          ap: Number(Math.min(pDepth - faceDepth, roughTool.diameterMm * 1.3).toFixed(2)),
+          coolantPressureBar: 40,
+        },
+        enabled: true,
+      });
+    }
+
+    if (!hasTopToeClamps) {
+      const contourBot = Number((-Math.max(4, tz - 6.5)).toFixed(2));
+      generated.push({
+        id: `auto-contour-${Date.now().toString(36)}`,
+        opSeq: 'OP10',
+        name: 'OP10-03 Outer Profile Finish Contour',
+        featureType: 'contour',
+        shape: form === 'cylindrical_rod' || form === 'hollow_tube' ? 'circle' : 'rectangle',
+        x: 0,
+        y: 0,
+        width: Number((lx - 3).toFixed(1)),
+        length: Number((wy - 3).toFixed(1)),
+        zTop: -faceDepth,
+        zBottom: contourBot,
+        cornerRadiusMm: 4,
+        targetRaUm: 1.2,
+        toleranceMm: 0.02,
+        assignedToolId: finishTool.id,
+        cycle: 'contour_finish',
+        params: {
+          vc: mat.recommendedVc.contour_finish,
+          fz: mat.defaultHm.contour_finish,
+          ae: 0.25,
+          ap: Number(Math.min(6, finishTool.diameterMm).toFixed(2)),
+          coolantPressureBar: 35,
+        },
+        enabled: true,
+      });
+    }
+
+    generated.push({
+      id: `auto-holes-${Date.now().toString(36)}`,
+      opSeq: 'OP10',
+      name: `OP10-04 (4x) Ø${drillTool.diameterMm} Mounting Holes`,
+      featureType: 'hole',
+      shape: 'hole_pattern',
+      x: 0,
+      y: 0,
+      width: Number((lx * 0.72).toFixed(1)),
+      length: Number((wy * 0.68).toFixed(1)),
+      zTop: -faceDepth,
+      zBottom: Number((-Math.min(tz, faceDepth + 12)).toFixed(2)),
+      cornerRadiusMm: drillTool.diameterMm / 2,
+      holeCount: 4,
+      holeDiameterMm: drillTool.diameterMm,
+      targetRaUm: 1.6,
+      toleranceMm: 0.04,
+      assignedToolId: drillTool.id,
+      cycle: 'chipbreak_drill',
+      params: {
+        vc: mat.recommendedVc.chipbreak_drill,
+        fz: mat.defaultHm.chipbreak_drill,
+        ae: drillTool.diameterMm,
+        ap: 12,
+        coolantPressureBar: 45,
+      },
+      enabled: true,
+    });
+
+    setProject((prev) => ({ ...prev, areas: generated }));
+    setActiveOp('OP10');
+    setSelectedAreaId(generated[0].id);
+    setSelectedToolId(generated[0].assignedToolId);
+  };
+
   const handleAddArea = (rect?: {
     x: number;
     y: number;
@@ -242,9 +432,11 @@ export default function OptiCamWorkspacePage() {
     const targetOp: OperationSeq =
       activeOp === 'ALL' ? (availableOps[0] === 'ALL' ? 'OP10' : availableOps[0]) : activeOp;
     const defaultTool =
-      project.tools.find((t) => t.id === selectedToolId) ??
-      project.tools.find((t) => t.opSeq === targetOp) ??
-      project.tools[0];
+      project.tools.find((t) => t.id === selectedToolId) ?? project.tools[0];
+    if (!defaultTool) {
+      setWorkflowStep(3);
+      return;
+    }
     const material = getMaterialById(project.materialId);
     const cycle =
       defaultTool.category === 'high_feed'
@@ -266,7 +458,7 @@ export default function OptiCamWorkspacePage() {
       width: rect?.width ?? 36,
       length: rect?.length ?? 24,
       zTop: 0,
-      zBottom: -3.5,
+      zBottom: -4.5,
       cornerRadiusMm: 4,
       targetRaUm: 1.2,
       toleranceMm: 0.03,
@@ -276,7 +468,7 @@ export default function OptiCamWorkspacePage() {
         vc: material.recommendedVc[cycle],
         fz: material.defaultHm[cycle],
         ae: Number((defaultTool.diameterMm * 0.12).toFixed(2)),
-        ap: 3.5,
+        ap: 4.5,
         coolantPressureBar: 40,
       },
       enabled: true,
@@ -287,7 +479,7 @@ export default function OptiCamWorkspacePage() {
       areas: [...prev.areas, newArea],
     }));
     setSelectedAreaId(newArea.id);
-    setLeftTab('areas');
+    setWorkflowStep(4);
     setDrawMode('none');
   };
 
@@ -300,14 +492,14 @@ export default function OptiCamWorkspacePage() {
     const newClamp: ClampingZone = {
       id: `clamp-${Date.now().toString(36)}`,
       name: rect
-        ? `3D Toe Clamp (${rect.width}×${rect.length})`
-        : 'Custom Toe / Strap Clamp',
+        ? `3D Strap Clamp (${rect.width}×${rect.length})`
+        : 'Custom Top Strap Clamp',
       opSeq: activeOp,
       clampType: 'toe_clamp',
       x: rect?.x ?? -project.stock.lengthX / 2 + 10,
       y: rect?.y ?? 0,
-      zTop: 6,
-      zBottom: -3,
+      zTop: 8,
+      zBottom: -2,
       width: rect?.width ?? 16,
       length: rect?.length ?? 22,
       clampingForceKn: 20,
@@ -320,7 +512,7 @@ export default function OptiCamWorkspacePage() {
       clampingZones: [...(prev.clampingZones ?? []), newClamp],
     }));
     setSelectedClampId(newClamp.id);
-    setLeftTab('clamps');
+    setWorkflowStep(2);
     setDrawMode('none');
   };
 
@@ -361,6 +553,10 @@ export default function OptiCamWorkspacePage() {
   };
 
   const handleRunOptimize = async () => {
+    if (project.areas.length === 0) {
+      handleAutoGenerateAreas();
+      return;
+    }
     setIsOptimizing(true);
     setActiveView('studio');
     setRightTab('optimize');
@@ -450,7 +646,10 @@ export default function OptiCamWorkspacePage() {
         partName={project.partName}
         activeView={activeView}
         onChangeView={setActiveView}
-        onOpenComponentWizard={() => setWizardOpen(true)}
+        onOpenComponentWizard={() => {
+          setActiveView('studio');
+          setWorkflowStep(1);
+        }}
         availableOps={availableOps}
         materialId={project.materialId}
         materials={MATERIALS}
@@ -553,7 +752,7 @@ export default function OptiCamWorkspacePage() {
             }`}
           />
           <div>
-            <div className="text-[9px] text-slate-400 uppercase">Process & Clamps</div>
+            <div className="text-[9px] text-slate-400 uppercase">Safety & Clamps</div>
             <div className="text-[11px] font-bold text-slate-100">
               {(summary.clampCollisionCount ?? 0) > 0
                 ? `${summary.clampCollisionCount} Clamp Hit!`
@@ -571,43 +770,131 @@ export default function OptiCamWorkspacePage() {
       <div className="flex flex-1 min-h-0 overflow-hidden">
         {activeView === 'studio' && (
           <div className="flex flex-1 min-h-0 flex-col lg:flex-row w-full">
-            {/* Left Sidebar: Areas / Clamping / Tools */}
-            <aside className="flex w-full lg:w-[335px] shrink-0 flex-col border-b lg:border-b-0 lg:border-r border-slate-800 bg-slate-950 min-h-0">
-              <div className="grid grid-cols-3 border-b border-slate-800 bg-slate-900/70 p-1">
+            {/* Left Guided 1 -> 2 -> 3 -> 4 CAD/CAM Setup Sidebar */}
+            <aside className="flex w-full lg:w-[360px] shrink-0 flex-col border-b lg:border-b-0 lg:border-r border-slate-800 bg-slate-950 min-h-0">
+              {/* 1-2-3-4 Interactive Workflow Stepper */}
+              <div className="grid grid-cols-4 gap-0.5 border-b border-slate-800 bg-slate-900 p-1">
                 <button
-                  onClick={() => setLeftTab('areas')}
-                  className={`flex items-center justify-center gap-1 rounded-md py-1.5 text-[11px] font-semibold transition ${
-                    leftTab === 'areas'
-                      ? 'bg-slate-800 text-cyan-300'
-                      : 'text-slate-400 hover:text-slate-200'
+                  onClick={() => setWorkflowStep(1)}
+                  className={`flex flex-col items-center justify-center rounded-md py-1 text-[10px] font-bold transition ${
+                    workflowStep === 1
+                      ? 'bg-cyan-500 text-slate-950 shadow'
+                      : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
                   }`}
                 >
-                  <Layers className="h-3 w-3" /> Areas
+                  <Box className="h-3.5 w-3.5 mb-0.5" />
+                  <span>1. Part</span>
                 </button>
                 <button
-                  onClick={() => setLeftTab('clamps')}
-                  className={`flex items-center justify-center gap-1 rounded-md py-1.5 text-[11px] font-semibold transition ${
-                    leftTab === 'clamps'
-                      ? 'bg-slate-800 text-amber-300'
-                      : 'text-slate-400 hover:text-slate-200'
+                  onClick={() => setWorkflowStep(2)}
+                  className={`flex flex-col items-center justify-center rounded-md py-1 text-[10px] font-bold transition ${
+                    workflowStep === 2
+                      ? 'bg-amber-500 text-slate-950 shadow'
+                      : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
                   }`}
                 >
-                  <Lock className="h-3 w-3" /> Clamps
+                  <Lock className="h-3.5 w-3.5 mb-0.5" />
+                  <span>2. Clamp</span>
                 </button>
                 <button
-                  onClick={() => setLeftTab('tools')}
-                  className={`flex items-center justify-center gap-1 rounded-md py-1.5 text-[11px] font-semibold transition ${
-                    leftTab === 'tools'
-                      ? 'bg-slate-800 text-cyan-300'
-                      : 'text-slate-400 hover:text-slate-200'
+                  onClick={() => setWorkflowStep(3)}
+                  className={`flex flex-col items-center justify-center rounded-md py-1 text-[10px] font-bold transition ${
+                    workflowStep === 3
+                      ? 'bg-cyan-500 text-slate-950 shadow'
+                      : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
                   }`}
                 >
-                  <Wrench className="h-3 w-3" /> Tools
+                  <Wrench className="h-3.5 w-3.5 mb-0.5" />
+                  <span>3. Tools</span>
+                </button>
+                <button
+                  onClick={() => setWorkflowStep(4)}
+                  className={`flex flex-col items-center justify-center rounded-md py-1 text-[10px] font-bold transition ${
+                    workflowStep === 4
+                      ? 'bg-emerald-500 text-slate-950 shadow'
+                      : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                  }`}
+                >
+                  <Layers className="h-3.5 w-3.5 mb-0.5" />
+                  <span>4. Areas</span>
                 </button>
               </div>
 
               <div className="flex-1 min-h-0 overflow-hidden">
-                {leftTab === 'areas' && (
+                {workflowStep === 1 && (
+                  <Step1ComponentPanel
+                    partNumber={project.partNumber}
+                    partName={project.partName}
+                    materialId={project.materialId}
+                    stock={project.stock}
+                    componentInfo={project.componentInfo}
+                    hasUploaded3DMesh={Boolean(partMesh)}
+                    onUpdatePartMeta={(pn, name) =>
+                      setProject((prev) => ({ ...prev, partNumber: pn, partName: name }))
+                    }
+                    onChangeMaterial={(id) =>
+                      setProject((prev) => ({ ...prev, materialId: id }))
+                    }
+                    onUpdateStock={(nextStock) =>
+                      setProject((prev) => ({ ...prev, stock: nextStock }))
+                    }
+                    onLoadUploadedPart={(payload) => {
+                      setPartMesh(payload.partMesh);
+                      setOptimizationResult(null);
+                      setProject((prev) => ({
+                        ...prev,
+                        partNumber: payload.partNumber,
+                        partName: payload.partName,
+                        componentInfo: payload.componentInfo,
+                        stock: payload.stock,
+                        areas: [],
+                      }));
+                    }}
+                    onClearUploadedMesh={() => setPartMesh(null)}
+                    onNextStep={() => setWorkflowStep(2)}
+                  />
+                )}
+
+                {workflowStep === 2 && (
+                  <ClampingPanel
+                    stock={project.stock}
+                    clampingZones={clampingZones}
+                    selectedClampId={selectedClampId}
+                    onSelectClamp={setSelectedClampId}
+                    onUpdateClamp={handleUpdateClamp}
+                    onReplaceAllClamps={(clamps) => {
+                      setProject((prev) => ({ ...prev, clampingZones: clamps }));
+                      setSelectedClampId(clamps[0]?.id ?? null);
+                    }}
+                    onAddClamp={() => handleAddClamp()}
+                    onDeleteClamp={handleDeleteClamp}
+                    drawClampMode={drawMode === 'clamp'}
+                    onToggleDrawClampMode={() =>
+                      setDrawMode((m) => (m === 'clamp' ? 'none' : 'clamp'))
+                    }
+                    clampCollisionCount={summary.clampCollisionCount ?? 0}
+                    onNextStep={() => setWorkflowStep(3)}
+                  />
+                )}
+
+                {workflowStep === 3 && (
+                  <Step3ToolsPanel
+                    tools={project.tools}
+                    selectedToolId={selectedToolId}
+                    stepMeshes={stepMeshes}
+                    onSelectTool={setSelectedToolId}
+                    onAddOrUpdateTool={handleAddOrUpdateTool}
+                    onDeleteTool={handleDeleteTool}
+                    onReplaceAllTools={(nextTools) => {
+                      setProject((prev) => ({ ...prev, tools: nextTools }));
+                      setSelectedToolId(nextTools[0]?.id ?? '');
+                    }}
+                    onOpenFullToolViewer={() => setActiveView('tools')}
+                    onNextStep={() => setWorkflowStep(4)}
+                  />
+                )}
+
+                {workflowStep === 4 && (
                   <AreaPanel
                     areas={project.areas}
                     tools={project.tools}
@@ -617,41 +904,15 @@ export default function OptiCamWorkspacePage() {
                     onSelectArea={handleSelectArea}
                     onUpdateArea={handleUpdateArea}
                     onAddArea={() => handleAddArea()}
+                    onAutoGenerateAreas={handleAutoGenerateAreas}
                     onDuplicateArea={handleDuplicateArea}
                     onDeleteArea={handleDeleteArea}
-                  />
-                )}
-                {leftTab === 'clamps' && (
-                  <ClampingPanel
-                    stock={project.stock}
-                    onUpdateStock={(s) => setProject((prev) => ({ ...prev, stock: s }))}
-                    clampingZones={clampingZones}
-                    selectedClampId={selectedClampId}
-                    onSelectClamp={setSelectedClampId}
-                    onUpdateClamp={handleUpdateClamp}
-                    onAddClamp={() => handleAddClamp()}
-                    onDeleteClamp={handleDeleteClamp}
-                    drawClampMode={drawMode === 'clamp'}
-                    onToggleDrawClampMode={() =>
-                      setDrawMode((m) => (m === 'clamp' ? 'none' : 'clamp'))
-                    }
-                    clampCollisionCount={summary.clampCollisionCount ?? 0}
-                  />
-                )}
-                {leftTab === 'tools' && (
-                  <ToolPanel
-                    tools={project.tools}
-                    activeOp={activeOp}
-                    selectedToolId={selectedToolId}
-                    onSelectTool={setSelectedToolId}
-                    onImportTool={handleAddOrUpdateTool}
-                    onUpdateTool={handleAddOrUpdateTool}
                   />
                 )}
               </div>
             </aside>
 
-            {/* Center: 3D CAM Viewport */}
+            {/* Center: Exact 3D CAD PBR Viewport */}
             <main className="flex-1 min-h-[340px] p-2.5 bg-slate-950">
               <CamViewport3D
                 stock={project.stock}
@@ -675,7 +936,7 @@ export default function OptiCamWorkspacePage() {
             </main>
 
             {/* Right Sidebar: Telemetry / Cycle Time / Optimizer */}
-            <aside className="flex w-full lg:w-[390px] shrink-0 flex-col border-t lg:border-t-0 lg:border-l border-slate-800 bg-slate-950 min-h-0">
+            <aside className="flex w-full lg:w-[385px] shrink-0 flex-col border-t lg:border-t-0 lg:border-l border-slate-800 bg-slate-950 min-h-0">
               <div className="grid grid-cols-3 border-b border-slate-800 bg-slate-900/70 p-1">
                 <button
                   onClick={() => setRightTab('telemetry')}
@@ -801,46 +1062,6 @@ export default function OptiCamWorkspacePage() {
           />
         )}
       </div>
-
-      {/* Universal Component Upload & Clamping Wizard */}
-      <ComponentWizardModal
-        isOpen={wizardOpen}
-        onClose={() => setWizardOpen(false)}
-        currentMaterialId={project.materialId}
-        existingTools={project.tools}
-        onApplyNewComponent={(payload) => {
-          setPartMesh(payload.partMesh);
-          setOptimizationResult(null);
-          setProject((prev) => ({
-            ...prev,
-            projectId: `univ-${Date.now().toString(36)}`,
-            partNumber: payload.partNumber,
-            partName: payload.partName,
-            materialId: payload.materialId,
-            componentInfo: payload.componentInfo,
-            stock: payload.stock,
-            clampingZones: payload.clampingZones,
-            tools: payload.tools,
-            areas: payload.areas,
-          }));
-          const firstOp = payload.areas[0]?.opSeq ?? 'ALL';
-          setActiveOp(firstOp);
-          setSelectedAreaId(payload.areas[0]?.id ?? null);
-          setSelectedClampId(payload.clampingZones[0]?.id ?? null);
-          setSelectedToolId(payload.tools[0]?.id ?? '');
-          setActiveView('studio');
-        }}
-        onRestoreIndomimPreset={() => {
-          const preset = createInitialIndomimProject();
-          setPartMesh(null);
-          setOptimizationResult(null);
-          setProject(preset);
-          setActiveOp('OP30');
-          setSelectedAreaId('op30-a1');
-          setSelectedToolId('op30-t1');
-          setActiveView('studio');
-        }}
-      />
 
       <MachineModal
         isOpen={machineModalOpen}

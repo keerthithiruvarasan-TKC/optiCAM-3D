@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { CONTROLLERS } from '@/lib/cam/controllers';
 import { estimateMachineHourlyRate } from '@/lib/cam/costEstimator';
-import { getCycleDisplayName } from '@/lib/cam/indomimProject';
+import { getCycleDisplayName } from '@/lib/cam/universalProject';
 import {
   ControllerFamily,
   EconomicsConfig,
